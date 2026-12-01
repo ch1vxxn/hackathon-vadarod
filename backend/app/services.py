@@ -3,6 +3,7 @@ import re
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.errors import ApiError
 from app.models import Account, Client
 from app.repositories import accounts_for, counterparties_for, documents_for
 from app.schemas import (
@@ -17,22 +18,14 @@ from app.schemas import (
 CURRENCIES = {"933": "BYN", "643": "RUB", "840": "USD", "978": "EUR"}
 
 
-class BankError(Exception):
-    def __init__(self, status: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status = status
-        self.code = code
-        self.message = message
-
-
 async def require_client(
     session: AsyncSession, client_id: int, owner_id: int
 ) -> Client:
     if client_id != owner_id:
-        raise BankError(403, "FORBIDDEN", "Клиент недоступен в этой демо-сессии.")
+        raise ApiError(403, "FORBIDDEN", "Клиент недоступен в этой демо-сессии.")
     client = await session.get(Client, client_id)
     if client is None:
-        raise BankError(404, "CLIENT_NOT_FOUND", "Клиент не найден.")
+        raise ApiError(404, "CLIENT_NOT_FOUND", "Клиент не найден.")
     return client
 
 
@@ -78,9 +71,7 @@ async def get_documents(
 
 async def get_balance(session: AsyncSession, iban: str, owner_id: int) -> BalanceView:
     if not re.fullmatch(r"BY[0-9]{2}[A-Z0-9]{24}", iban):
-        raise BankError(
-            400, "INVALID_IBAN", "Укажите счёт в формате белорусского IBAN."
-        )
+        raise ApiError(400, "INVALID_IBAN", "Укажите счёт в формате белорусского IBAN.")
 
     account = await session.get(Account, (owner_id, iban))
     if account is None:
@@ -88,17 +79,17 @@ async def get_balance(session: AsyncSession, iban: str, owner_id: int) -> Balanc
             select(Account.client_id).where(Account.iban == iban).limit(1)
         )
         if other is not None:
-            raise BankError(403, "FORBIDDEN", "Счёт недоступен в этой демо-сессии.")
+            raise ApiError(403, "FORBIDDEN", "Счёт недоступен в этой демо-сессии.")
         # The fixture pack contains known demo accounts with synthetic check digits.
         number = "".join(
             c if c.isdigit() else str(ord(c) - 55) for c in iban[4:] + iban[:4]
         )
         if int(number) % 97 != 1:
-            raise BankError(400, "INVALID_IBAN", "Проверьте контрольные цифры IBAN.")
-        raise BankError(404, "ACCOUNT_NOT_FOUND", "Счёт не найден.")
+            raise ApiError(400, "INVALID_IBAN", "Проверьте контрольные цифры IBAN.")
+        raise ApiError(404, "ACCOUNT_NOT_FOUND", "Счёт не найден.")
 
     if account.balance is None:
-        raise BankError(
+        raise ApiError(
             404,
             "ACCOUNT_BALANCE_UNAVAILABLE",
             "В демоданных нет остатка по этому счёту.",

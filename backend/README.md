@@ -21,6 +21,16 @@ Swagger открыт на http://localhost:8000/docs. Для банковски�
 docker compose exec api python -m app.cli reset
 ```
 
+## Общий диалог Web и iPhone
+
+Оба клиента используют один токен демо-клиента и один `conversationId`. На компьютере адрес API — `http://localhost:8000/bubi/v1`. На iPhone укажите IP компьютера в общей локальной сети вместо `localhost`. Если Web запущен с другого origin, добавьте его в `BUBI_WEB_ORIGINS` в `.env` и пересоздайте сервис API. Несколько origin разделяются запятыми.
+
+1. Отправьте `POST /bubi/v1/conversations` с JSON `{}` и сохраните полученный `conversationId`.
+2. С Web отправьте `POST /bubi/v1/conversations/{id}/messages` с телом `{"clientMessageId":"{{$guid}}","text":"Найди последнюю оплату","channel":"WEB"}`. В Postman для проверки повтора сохраните сгенерированный UUID и используйте его повторно.
+3. На iPhone выполните `GET /bubi/v1/conversations/{id}`: в истории появятся реплика и ответ с общим `traceId`. На этапе B2 сервер возвращает уточняющий ответ, а `activeDraft` равен `null`.
+
+Диалоги сохраняются в PostgreSQL при перезапуске API. Сброс банковских фикстур сохраняет историю.
+
 ## Проверки
 
 В Python 3.12 установите `requirements-dev.txt`. Для интеграционных проверок подготовьте отдельную пустую БД PostgreSQL с именем, оканчивающимся на `_test`. Задайте `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `DB_HOST`, `DB_PORT` и `BANK_JWT_SECRET` через окружение или `.env`.

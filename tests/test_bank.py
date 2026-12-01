@@ -1,17 +1,13 @@
-from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable
 from decimal import Decimal
 from uuid import uuid4
 
-import jwt
-import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.cli import load_fixture, read_fixture
 from app.core import get_settings
-from app.main import app
 from app.models import Account, Client, ClientCounterparty, Counterparty, Document
 
 DEMO = 2000000020
@@ -19,29 +15,9 @@ LOW_BALANCE_CLIENT = 2000000022
 SHARED_ACCOUNT = "BY02BPSB30121962750139330010"
 
 
-def headers(client_id: int = DEMO, *, expired: bool = False) -> dict[str, str]:
-    expiry = datetime.now(UTC) + timedelta(hours=-1 if expired else 1)
-    token = jwt.encode(
-        {"sub": str(client_id), "exp": expiry},
-        get_settings().bank_jwt_secret.get_secret_value(),
-        algorithm="HS256",
-    )
-    return {"Authorization": f"Bearer {token}", "X-Request-ID": str(uuid4())}
-
-
-@pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    if not get_settings().postgres_db.endswith("_test"):
-        pytest.fail("Set POSTGRES_DB to a dedicated migrated database ending in _test.")
-    await load_fixture("reset", read_fixture())
-    async with (
-        app.router.lifespan_context(app),
-        AsyncClient(transport=ASGITransport(app), base_url="http://test") as http,
-    ):
-        yield http
-
-
-async def test_profile_and_counterparty_filters(client: AsyncClient) -> None:
+async def test_profile_and_counterparty_filters(
+    client: AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
     response = await client.get(f"/api/v1/clients/{DEMO}", headers=headers())
     assert response.status_code == 200
     assert response.json()["id"] == DEMO
@@ -58,7 +34,9 @@ async def test_profile_and_counterparty_filters(client: AsyncClient) -> None:
     assert empty.json() == []
 
 
-async def test_document_filters_and_pagination(client: AsyncClient) -> None:
+async def test_document_filters_and_pagination(
+    client: AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
     url = f"/api/v1/clients/{DEMO}/documents"
     params = {"statusId": "17041", "docType": "PAYDOCBY"}
     result = await client.get(url, params=params, headers=headers())
@@ -95,6 +73,7 @@ async def test_document_filters_and_pagination(client: AsyncClient) -> None:
 
 async def test_counterparty_directory_preserves_multiple_accounts(
     client: AsyncClient,
+    headers: Callable[..., dict[str, str]],
 ) -> None:
     owner = 2000000030
     response = await client.get(
@@ -108,7 +87,9 @@ async def test_counterparty_directory_preserves_multiple_accounts(
     assert len({entry["account"] for entry in entries}) == 2
 
 
-async def test_balances_are_scoped_to_the_owner(client: AsyncClient) -> None:
+async def test_balances_are_scoped_to_the_owner(
+    client: AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
     url = f"/api/v1/accounts/{SHARED_ACCOUNT}/balance"
     first = await client.get(url, headers=headers(DEMO))
     other = await client.get(url, headers=headers(2000000030))
@@ -137,7 +118,9 @@ async def test_balances_are_scoped_to_the_owner(client: AsyncClient) -> None:
     assert unavailable.json()["error"]["code"] == "ACCOUNT_BALANCE_UNAVAILABLE"
 
 
-async def test_authentication_and_invalid_input(client: AsyncClient) -> None:
+async def test_authentication_and_invalid_input(
+    client: AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
     base = f"/api/v1/clients/{DEMO}"
     assert (
         await client.get(base, headers={"X-Request-ID": str(uuid4())})
@@ -164,6 +147,7 @@ async def test_authentication_and_invalid_input(client: AsyncClient) -> None:
 
 async def test_reset_restores_fixture_and_seed_preserves_state(
     client: AsyncClient,
+    headers: Callable[..., dict[str, str]],
 ) -> None:
     engine = create_async_engine(get_settings().database_url)
     try:
