@@ -76,6 +76,7 @@ class Conversation(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(BigInteger)
+    payment_context: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
 class ConversationTurn(Base):
@@ -97,3 +98,17 @@ class ConversationTurn(Base):
     request_body: Mapped[dict[str, Any]] = mapped_column(JSONB)
     user_message: Mapped[dict[str, Any]] = mapped_column(JSONB)
     assistant_message: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class PaymentDraft(Base):
+    __tablename__ = "payment_drafts"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    conversation_id: Mapped[UUID] = mapped_column(
+        ForeignKey(Conversation.id, ondelete="CASCADE"),
+        index=True,
+    )
+    owner_id: Mapped[int] = mapped_column(BigInteger)
+    version: Mapped[int]
+    status: Mapped[str]
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB)

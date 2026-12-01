@@ -34,4 +34,5 @@ async def client() -> AsyncIterator[AsyncClient]:
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as http,
     ):
+        app.state.bank_http = http
         yield http

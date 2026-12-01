@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.bank_gateway import BankGateway
 from app.conversation_schemas import (
     ConversationCreated,
     ConversationView,
@@ -11,6 +12,7 @@ from app.conversation_schemas import (
 )
 from app.errors import ApiError
 from app.models import Client, Conversation, ConversationTurn
+from app.payment_workflow import active_draft, draft_view, payment_reply
 
 
 async def create_conversation(
@@ -30,14 +32,14 @@ async def owned_conversation(
     owner_id: int,
     *,
     for_update: bool = False,
-) -> None:
-    query = select(Conversation.id).where(
+) -> Conversation:
+    query = select(Conversation).where(
         Conversation.id == conversation_id, Conversation.owner_id == owner_id
     )
-    if for_update:
-        query = query.with_for_update()
-    if await session.scalar(query) is None:
+    conversation = await session.scalar(query.with_for_update(read=not for_update))
+    if conversation is None:
         raise ApiError(404, "CONVERSATION_NOT_FOUND", "Диалог недоступен.")
+    return conversation
 
 
 async def read_conversation(
@@ -45,7 +47,8 @@ async def read_conversation(
     conversation_id: UUID,
     owner_id: int,
 ) -> ConversationView:
-    await owned_conversation(session, conversation_id, owner_id)
+    conversation = await owned_conversation(session, conversation_id, owner_id)
+    draft = await active_draft(session, conversation)
     turns = await session.scalars(
         select(ConversationTurn)
         .where(ConversationTurn.conversation_id == conversation_id)
@@ -53,6 +56,7 @@ async def read_conversation(
     )
     return ConversationView(
         conversationId=conversation_id,
+        activeDraft=draft_view(draft) if draft else None,
         messages=[
             Message.model_validate(message)
             for turn in turns
@@ -66,10 +70,13 @@ async def send_message(
     conversation_id: UUID,
     owner_id: int,
     request: SendMessage,
+    bank: BankGateway,
 ) -> Message:
     body = request.model_dump(mode="json")
     async with session.begin():
-        await owned_conversation(session, conversation_id, owner_id, for_update=True)
+        conversation = await owned_conversation(
+            session, conversation_id, owner_id, for_update=True
+        )
         stored = await session.scalar(
             select(ConversationTurn).where(
                 ConversationTurn.conversation_id == conversation_id,
@@ -93,13 +100,8 @@ async def send_message(
             kind="user_text",
             text=request.text,
         )
-        assistant = Message(
-            messageId=uuid4(),
-            traceId=trace_id,
-            role="assistant",
-            kind="clarification",
-            text="Уточните, какую операцию вы хотите выполнить.",
-            data={"missing": ["intent"]},
+        assistant = await payment_reply(
+            session, conversation, bank, request.text, trace_id
         )
         session.add(
             ConversationTurn(

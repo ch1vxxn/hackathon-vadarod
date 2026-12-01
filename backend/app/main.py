@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from http import HTTPStatus
 from uuid import UUID, uuid4
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,10 +27,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine = create_async_engine(
         settings.database_url, pool_pre_ping=True, hide_parameters=True
     )
+    # Loopback bank requests need connections even while chat transactions hold locks.
+    bank_engine = create_async_engine(
+        settings.database_url,
+        pool_pre_ping=True,
+        hide_parameters=True,
+        pool_size=3,
+        max_overflow=2,
+    )
     app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
+    app.state.bank_sessions = async_sessionmaker(bank_engine, expire_on_commit=False)
     try:
-        yield
+        async with httpx.AsyncClient(
+            base_url=settings.bank_base_url,
+            timeout=5.0,
+            trust_env=False,
+        ) as bank_http:
+            app.state.bank_http = bank_http
+            yield
     finally:
+        await bank_engine.dispose()
         await engine.dispose()
 
 
