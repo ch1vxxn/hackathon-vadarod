@@ -3,6 +3,7 @@ import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import gsap from 'gsap'
 const props = withDefaults(
   defineProps<{
+    still?: boolean
     state?: 'idle' | 'greeting' | 'listening' | 'thinking' | 'speaking' | 'success' | 'error'
   }>(),
   { state: 'idle' },
@@ -11,6 +12,7 @@ const root = ref<HTMLElement>()
 let media: gsap.MatchMedia | undefined
 function animate() {
   media?.revert()
+  if (props.still) return
   media = gsap.matchMedia(root.value)
   media.add('(prefers-reduced-motion: no-preference)', () => {
     const s = props.state
@@ -33,7 +35,9 @@ onBeforeUnmount(() => media?.revert())
   <div ref="root" class="orb" aria-hidden="true">
     <div class="orbit"></div>
     <div class="sphere">
-      <div class="eyes"><i></i><i></i></div>
+      <slot name="eyes"
+        ><div class="eyes"><i></i><i></i></div
+      ></slot>
     </div>
   </div>
 </template>

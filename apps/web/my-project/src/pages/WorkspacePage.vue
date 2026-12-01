@@ -22,7 +22,6 @@ const docs = computed(() =>
 )
 const token = ref(''),
   saved = ref(false)
-const theme = ref(document.documentElement.dataset.theme ?? 'light')
 function saveToken() {
   sessionStorage.setItem(scope + 'token', token.value)
   token.value = ''
@@ -33,10 +32,7 @@ async function openShared() {
   await chat.open(sharedId.value.trim())
   if (!chat.error) await router.push('/')
 }
-function updateTheme() {
-  document.documentElement.dataset.theme = theme.value
-  localStorage.setItem('bubi-theme', theme.value)
-}
+
 function ask(text: string) {
   chat.input = text
   router.push('/')
@@ -82,16 +78,7 @@ function ask(text: string) {
     >
     <template v-else
       ><h1>Настройки</h1>
-      <section class="details settings">
-        <h2>Оформление</h2>
-        <label
-          >Тема интерфейса
-          <select v-model="theme" @change="updateTheme">
-            <option value="light">Светлая</option>
-            <option value="dark">Тёмная</option>
-          </select></label
-        >
-      </section>
+
       <section class="details settings">
         <h2>Подключение</h2>
         <p>{{ demo ? 'Демонстрационные данные · локальная сессия' : baseURL }}</p>

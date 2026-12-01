@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
   MessageCircle,
@@ -7,6 +7,8 @@ import {
   Files,
   Settings2,
   Plus,
+  Sun,
+  Moon,
   PanelLeft,
   Layers2,
   FlaskConical,
@@ -14,6 +16,7 @@ import {
 import { useChat } from './stores/chat'
 import { demo } from './api/client'
 import HistoryPanel from './components/HistoryPanel.vue'
+import BubiSplashScreen from './components/BubiSplashScreen.vue'
 const links = [
   { to: '/', name: 'Чат', icon: MessageCircle },
   { to: '/analytics', name: 'Аналитика', icon: ChartNoAxesColumnIncreasing },
@@ -23,9 +26,26 @@ const links = [
 const router = useRouter(),
   route = useRoute(),
   chat = useChat()
-document.documentElement.dataset.theme = localStorage.getItem('bubi-theme') || 'light'
-onMounted(() => {
-  if (chat.current) chat.open(chat.current)
+const dark = ref(localStorage.getItem('bubi-theme') === 'dark')
+function applyTheme() {
+  document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'
+}
+function toggleTheme() {
+  dark.value = !dark.value
+  applyTheme()
+  localStorage.setItem('bubi-theme', document.documentElement.dataset.theme!)
+}
+applyTheme()
+const initialized = ref(false)
+const starting = ref(true)
+const expandedHistory = ref<'chats' | 'operations'>()
+onMounted(async () => {
+  try {
+    await router.isReady()
+    if (chat.current) await chat.open(chat.current)
+  } finally {
+    initialized.value = true
+  }
 })
 function fresh() {
   chat.fresh()
@@ -33,7 +53,8 @@ function fresh() {
 }
 </script>
 <template>
-  <div class="shell">
+  <BubiSplashScreen v-if="starting" :ready="initialized" @complete="starting = false" />
+  <div class="shell" :inert="starting" :aria-hidden="starting || undefined">
     <aside>
       <div class="brand">
         <span class="brandmark"><Layers2 /></span>
@@ -43,6 +64,14 @@ function fresh() {
         <RouterLink v-for="l in links" :key="l.to" :to="l.to" :aria-label="l.name" :title="l.name"
           ><component :is="l.icon" /><span>{{ l.name }}</span></RouterLink
         >
+        <HistoryPanel
+          :expanded="expandedHistory === 'chats'"
+          @update:expanded="expandedHistory = $event ? 'chats' : undefined"
+        /><HistoryPanel
+          operations
+          :expanded="expandedHistory === 'operations'"
+          @update:expanded="expandedHistory = $event ? 'operations' : undefined"
+        />
       </nav>
       <div class="sidebar-bottom">
         <div class="session">
@@ -61,7 +90,14 @@ function fresh() {
         </div>
         <div class="top-actions">
           <span v-if="demo" class="demo"><FlaskConical :size="14" />Демо</span
-          ><HistoryPanel /><button class="new-chat" :disabled="chat.busy" @click="fresh">
+          ><button
+            class="icon-btn theme-toggle"
+            :aria-label="dark ? 'Включить светлую тему' : 'Включить тёмную тему'"
+            :title="dark ? 'Светлая тема' : 'Тёмная тема'"
+            @click="toggleTheme"
+          >
+            <Sun v-if="dark" /><Moon v-else /></button
+          ><button class="new-chat" :disabled="chat.busy" @click="fresh">
             <Plus :size="16" /><span>Новый диалог</span>
           </button>
         </div>

@@ -68,23 +68,25 @@ export interface Conversation {
   messages: Message[]
   activeDraft: Draft | null
 }
+export type InputMode = 'text' | 'voice'
 export interface Adapter {
   create(): Promise<{ conversationId: string }>
   read(id: string): Promise<Conversation>
-  send(id: string, clientMessageId: string, text: string): Promise<Message>
-  decide(
+  send(id: string, clientMessageId: string, text: string, inputMode: InputMode): Promise<Message>
+  decide?(
     id: string,
     actionId: string,
     version: number,
     decision: 'confirm' | 'cancel',
   ): Promise<Message>
-  explain(traceId: string): Promise<Message>
+  explain?(traceId: string): Promise<Message>
 }
 export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
     public currentDraft?: Draft,
+    public traceId?: string,
   ) {
     super(message)
   }

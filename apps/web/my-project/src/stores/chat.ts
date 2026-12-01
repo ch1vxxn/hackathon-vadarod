@@ -1,9 +1,16 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { client, scope } from '../api/client'
-import { ApiError, uid, type Conversation, type Draft, type Message } from '../api/types'
+import {
+  ApiError,
+  uid,
+  type Conversation,
+  type Draft,
+  type InputMode,
+  type Message,
+} from '../api/types'
 type Entry = { id: string; title: string }
-type Attempt = { id: string; text: string }
+type Attempt = { id: string; text: string; inputMode?: InputMode }
 function cached<T>(key: string, fallback: T): T {
   try {
     return JSON.parse(localStorage.getItem(scope + key) || 'null') ?? fallback
@@ -19,6 +26,7 @@ export const useChat = defineStore('chat', () => {
     error = ref(''),
     input = ref(cached<string>('input:' + current.value, ''))
   const messages = computed(() => conversation.value?.messages ?? [])
+  const errorTraceId = ref('')
   watch(
     input,
     (text) => localStorage.setItem(scope + 'input:' + current.value, JSON.stringify(text)),
@@ -35,9 +43,11 @@ export const useChat = defineStore('chat', () => {
     if (busy.value) return
     busy.value = true
     error.value = ''
+    errorTraceId.value = ''
     try {
       await job()
     } catch (e) {
+      errorTraceId.value = e instanceof ApiError ? (e.traceId ?? '') : ''
       error.value =
         e instanceof ApiError
           ? e.message
@@ -69,7 +79,7 @@ export const useChat = defineStore('chat', () => {
     history.value = [{ id, title }, ...history.value.filter((h) => h.id !== id)]
     localStorage.setItem(scope + 'history', JSON.stringify(history.value))
   }
-  async function send() {
+  async function send(mode?: InputMode) {
     const text = input.value.trim()
     if (!text) return
     await run(async () => {
@@ -83,9 +93,18 @@ export const useChat = defineStore('chat', () => {
       }
       const key = 'pending:' + current.value
       const previous = cached<Attempt | null>(key, null)
-      const attempt = previous?.text === text ? previous : { text, id: uid() }
+      const inputMode = mode ?? (previous?.text === text ? previous.inputMode : undefined) ?? 'text'
+      const attempt =
+        previous?.text === text && (previous.inputMode ?? 'text') === inputMode
+          ? previous
+          : { text, id: uid(), inputMode }
       localStorage.setItem(scope + key, JSON.stringify(attempt))
-      await api.send(current.value, attempt.id, text)
+      try {
+        await api.send(current.value, attempt.id, text, inputMode)
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 409) localStorage.removeItem(scope + key)
+        throw e
+      }
       await reload()
       localStorage.removeItem(scope + key)
       input.value = ''
@@ -94,6 +113,8 @@ export const useChat = defineStore('chat', () => {
   async function decide(draft: Draft, decision: 'confirm' | 'cancel') {
     if (conversation.value?.activeDraft?.draftId !== draft.draftId) return
     await run(async () => {
+      const api = await client()
+      if (!api.decide) return
       const key = scope + 'action:' + draft.draftId + ':' + draft.version
       const pending = JSON.parse(localStorage.getItem(key) || 'null') as {
         id: string
@@ -106,7 +127,7 @@ export const useChat = defineStore('chat', () => {
       const id = pending?.id ?? uid()
       localStorage.setItem(key, JSON.stringify({ id, decision }))
       try {
-        await (await client()).decide(draft.draftId, id, draft.version, decision)
+        await api.decide(draft.draftId, id, draft.version, decision)
         await reload()
         localStorage.removeItem(key)
       } catch (e) {
@@ -133,7 +154,8 @@ export const useChat = defineStore('chat', () => {
   async function explain(trace: string) {
     explanation.value = null
     await run(async () => {
-      explanation.value = await (await client()).explain(trace)
+      const api = await client()
+      if (api.explain) explanation.value = await api.explain(trace)
     })
   }
   return {
@@ -144,6 +166,7 @@ export const useChat = defineStore('chat', () => {
     input,
     busy,
     error,
+    errorTraceId,
     open,
     fresh,
     send,

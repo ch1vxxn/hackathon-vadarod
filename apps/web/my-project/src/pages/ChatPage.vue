@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
+import { useRouter, useRoute, onBeforeRouteUpdate } from 'vue-router'
+import gsap from 'gsap'
 import {
   ArrowUp,
   ArrowUpRight,
@@ -19,20 +21,98 @@ import DraftCard from '../components/cards/DraftCard.vue'
 import VoiceMode from '../components/VoiceMode.vue'
 import { useChat } from '../stores/chat'
 import { useEntrance } from '../components/useEntrance'
+const router = useRouter(),
+  route = useRoute()
+const voice = computed(() => route.query.voice === '1')
 const chat = useChat(),
-  voice = ref(false),
   input = ref<HTMLTextAreaElement>(),
   list = ref<HTMLElement>(),
   root = ref<HTMLElement>(),
   attach = ref<HTMLInputElement>(),
   file = ref<File>(),
   hint = ref('')
+const origin = ref<DOMRect>()
+let departure: DOMRect | undefined
+let returnMotion: gsap.MatchMedia | undefined
+function openVoice() {
+  origin.value = root.value?.querySelector('.orb')?.getBoundingClientRect()
+  returnMotion?.revert()
+  void router.push({
+    path: route.path,
+    query: { ...route.query, voice: '1' },
+    state: { fromTextChat: true },
+  })
+}
+function closeVoice() {
+  if (window.history.state?.fromTextChat) {
+    router.back()
+    return
+  }
+  const query = { ...route.query }
+  delete query.voice
+  void router.replace({ path: route.path, query })
+}
+onBeforeRouteUpdate((to, from) => {
+  if (from.query.voice === '1' && to.query.voice !== '1') {
+    departure = root.value?.querySelector('.voice-traveler')?.getBoundingClientRect()
+  }
+})
+watch(voice, async (active) => {
+  if (active) return
+  await nextTick()
+  input.value?.focus({ preventScroll: true })
+  const target = root.value?.querySelector<HTMLElement>('.orb')
+  const from = departure
+  departure = undefined
+  if (!target || !from) return
+  const to = target.getBoundingClientRect()
+  if (!to.width) return
+  returnMotion?.revert()
+  returnMotion = gsap.matchMedia()
+  returnMotion.add('(prefers-reduced-motion: no-preference)', () => {
+    // The welcome card clips its contents. Use a fixed flight layer until the mascot lands.
+    const flyer = target.cloneNode(true) as HTMLElement
+    Object.assign(flyer.style, {
+      position: 'fixed',
+      left: to.left + 'px',
+      top: to.top + 'px',
+      width: to.width + 'px',
+      height: to.height + 'px',
+      margin: '0',
+      pointerEvents: 'none',
+      zIndex: '8',
+    })
+    document.body.appendChild(flyer)
+    target.style.visibility = 'hidden'
+    const land = () => {
+      flyer.remove()
+      target.style.removeProperty('visibility')
+    }
+    gsap.from(flyer, {
+      x: from.left + from.width / 2 - to.left - to.width / 2,
+      y: from.top + from.height / 2 - to.top - to.height / 2,
+      scale: from.width / to.width,
+      duration: 0.66,
+      ease: 'power3.inOut',
+      onComplete: land,
+    })
+    return land
+  })
+})
+function escapeVoice(e: KeyboardEvent) {
+  if (voice.value && e.key === 'Escape' && !e.repeat) closeVoice()
+}
 const greeting = ref(true)
 let timer: ReturnType<typeof setTimeout>
 onMounted(() => {
+  window.addEventListener('keydown', escapeVoice)
   timer = setTimeout(() => (greeting.value = false), 1300)
 })
-onBeforeUnmount(() => clearTimeout(timer))
+onBeforeUnmount(() => {
+  clearTimeout(timer)
+  returnMotion?.revert()
+  window.removeEventListener('keydown', escapeVoice)
+})
 useEntrance(root, '.enter')
 const quick = [
   { label: 'Оплатить счёт', icon: FileText, text: 'Повтори последнюю оплату Альфе на 1 000 BYN' },
@@ -89,17 +169,17 @@ function selected(e: Event) {
     ? 'Документ выбран локально. В TL1 пока доступна отправка только текста.'
     : ''
 }
-async function send() {
+async function send(mode?: 'voice') {
   if (file.value) {
     hint.value = 'Уберите вложение, чтобы отправить текст.'
     return
   }
   chat.explanation = null
-  await chat.send()
+  await chat.send(mode)
 }
 async function spoken(text: string) {
   chat.input = text
-  await send()
+  await send('voice')
   if (chat.error) throw new Error(chat.error)
   return chat.messages.at(-1)?.text || ''
 }
@@ -114,7 +194,7 @@ function removeAttachment() {
 </script>
 <template>
   <main ref="root" class="chat-page">
-    <VoiceMode v-if="voice" :submit="spoken" @close="voice = false" />
+    <VoiceMode v-if="voice" :submit="spoken" :origin="origin" @close="closeVoice" />
     <template v-else>
       <div v-if="empty" class="welcome">
         <section class="hero enter">
@@ -157,7 +237,10 @@ function removeAttachment() {
           <BubiOrb :state="lastState" /><span>{{ chat.busy ? 'Буби думает…' : 'Буби' }}</span>
         </div>
         <p v-if="chat.busy" role="status" class="feedback">Буби обрабатывает запрос…</p>
-        <p v-if="chat.error" role="alert" class="notice">{{ chat.error }}</p>
+        <p v-if="chat.error" role="alert" class="notice">
+          {{ chat.error }}
+          <small v-if="chat.errorTraceId">Trace ID · {{ chat.errorTraceId }}</small>
+        </p>
         <div v-if="file" class="attachment">
           {{ file.name }}
           <button aria-label="Убрать вложение" @click="removeAttachment">
@@ -165,7 +248,7 @@ function removeAttachment() {
           </button>
         </div>
         <p v-if="hint" class="feedback">{{ hint }}</p>
-        <form class="composer" @submit.prevent="send">
+        <form class="composer" @submit.prevent="send()">
           <textarea
             ref="input"
             v-model="chat.input"
@@ -195,7 +278,7 @@ function removeAttachment() {
                 type="button"
                 :disabled="chat.busy || !!file"
                 aria-label="Голосовой режим"
-                @click="voice = true"
+                @click="openVoice"
               >
                 <Mic /></button
               ><button
