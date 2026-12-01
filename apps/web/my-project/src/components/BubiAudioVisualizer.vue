@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 
-export type VoicePhase = 'idle' | 'listening' | 'processing' | 'speaking' | 'paused' | 'error'
+import type { VoicePhase } from './voice/capture'
 const props = defineProps<{ phase: VoicePhase; analyser: AnalyserNode | null }>()
 const canvas = ref<HTMLCanvasElement>()
 const count = 144

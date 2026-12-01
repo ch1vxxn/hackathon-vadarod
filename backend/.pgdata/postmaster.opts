@@ -1,0 +1,1 @@
+D:/hackathon-vadarod/apps/web/my-project/node_modules/.bubi-local/node_modules/@embedded-postgres/windows-x64/native/bin/postgres.exe "-D" "D:/hackathon-vadarod/backend/.pgdata" "-p" "5432"

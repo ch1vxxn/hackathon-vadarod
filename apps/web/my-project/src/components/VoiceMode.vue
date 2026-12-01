@@ -1,211 +1,223 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, shallowRef } from 'vue'
 import gsap from 'gsap'
-import { Keyboard, Pause, Play, Square } from 'lucide-vue-next'
+import { Keyboard, Mic, Pause, Play, Square } from 'lucide-vue-next'
 import BubiOrb from './BubiOrb.vue'
-import BubiAudioVisualizer, { type VoicePhase } from './BubiAudioVisualizer.vue'
-interface Recognition {
-  processLocally: boolean
-  lang: string
-  start(): void
-  abort(): void
-  onstart: (() => void) | null
-  onend: (() => void) | null
-  onerror: ((e: { error: string }) => void) | null
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null
-}
-const props = defineProps<{ origin?: DOMRect; submit: (text: string) => Promise<string> }>()
-const emit = defineEmits<{ close: [] }>()
-const state = ref<VoicePhase>('idle'),
-  note = ref(''),
-  root = ref<HTMLElement>()
-const labels = {
-  idle: 'Подключаю микрофон',
+import BubiAudioVisualizer from './BubiAudioVisualizer.vue'
+import {
+  requestVoiceCapture,
+  toSpeechAudio,
+  type PendingCapture,
+  type VoicePhase,
+} from './voice/capture'
+import { localSpeechToText } from '../api/speech'
+
+const props = defineProps<{
+  origin?: DOMRect
+  pending?: PendingCapture
+  submit: (text: string) => Promise<string>
+}>()
+const emit = defineEmits<{ close: [draft?: string] }>()
+const state = ref<VoicePhase>('idle')
+const note = ref('')
+const transcript = ref('')
+const review = ref(false)
+const root = ref<HTMLElement>()
+const traveler = ref<HTMLElement>()
+const analyser = shallowRef<AnalyserNode | null>(null)
+const labels: Record<VoicePhase, string> = {
+  idle: 'Голосовой режим',
+  requesting_permission: 'Подключаю микрофон',
   listening: 'Слушаю вас',
+  transcribing: 'Распознаю речь',
   processing: 'Обрабатываю запрос',
   speaking: 'Отвечаю',
   paused: 'Пауза',
   error: 'Голосовой ввод недоступен',
 }
-const recognitionErrors: Record<string, string> = {
-  'not-allowed':
-    'Доступ к микрофону запрещён. Разрешите микрофон для этого сайта в браузере и проверьте разрешение в системе.',
-  'audio-capture':
-    'Браузер не получил звук. Проверьте, подключён ли микрофон и выбран ли он как устройство ввода.',
-  'language-not-supported':
-    'Локальное распознавание русского языка недоступно. Проверьте наличие русского речевого пакета в браузере.',
-  'no-speech': 'Не услышал речь. Нажмите «Повторить» и произнесите запрос.',
-  'service-not-allowed': 'Браузер заблокировал службу распознавания речи для этой страницы.',
-}
-let recognition: Recognition | undefined,
-  alive = true,
-  motion: gsap.MatchMedia | undefined,
-  utterance: SpeechSynthesisUtterance | undefined
-const analyser = shallowRef<AnalyserNode | null>(null)
-const traveler = ref<HTMLElement>()
-let stream: MediaStream | undefined,
-  context: AudioContext | undefined,
-  source: MediaStreamAudioSourceNode | undefined
-let generation = 0
-function release() {
-  generation++
-  if (recognition) {
-    recognition.onend = recognition.onerror = recognition.onstart = recognition.onresult = null
-    recognition.abort()
-    recognition = undefined
+const mascot = computed(() => {
+  if (state.value === 'transcribing' || state.value === 'processing') return 'thinking'
+  if (state.value === 'listening' || state.value === 'speaking' || state.value === 'error')
+    return state.value
+  return 'idle'
+})
+let motion: gsap.MatchMedia | undefined
+let capture: PendingCapture | undefined
+let source: MediaStreamAudioSourceNode | undefined
+let worklet: AudioWorkletNode | undefined
+let transcription: AbortController | undefined
+let utterance: SpeechSynthesisUtterance | undefined
+let speechTimer: ReturnType<typeof setTimeout> | undefined
+let chunks: Float32Array[] = []
+let sampleRate = 0
+let elapsed = 0
+let spoken = 0
+let lastSound = 0
+let alive = true
+
+function releaseCapture() {
+  if (worklet) {
+    worklet.port.onmessage = null
+    worklet.port.close()
+    worklet.disconnect()
   }
-  stream?.getTracks().forEach((track) => {
-    track.onended = null
-    track.stop()
-  })
-  stream = undefined
+  worklet = undefined
   source?.disconnect()
   source = undefined
   analyser.value?.disconnect()
   analyser.value = null
-  if (context && context.state !== 'closed') void context.close().catch(() => {})
-  context = undefined
+  capture?.close()
+  capture = undefined
+  chunks = []
 }
-function set(s: VoicePhase) {
-  state.value = s
+function fail(message: string) {
+  releaseCapture()
+  note.value = message
+  state.value = 'error'
 }
-function stop() {
-  release()
-  if (utterance) window.speechSynthesis?.cancel()
-  note.value = ''
-  set('paused')
+function microphoneError(error: unknown) {
+  if (error instanceof DOMException) {
+    if (error.name === 'NotAllowedError' || error.name === 'SecurityError')
+      return 'Разрешите доступ к микрофону в настройках сайта и системы.'
+    if (error.name === 'NotFoundError')
+      return 'Микрофон не найден. Подключите устройство и повторите.'
+    if (error.name === 'NotReadableError')
+      return 'Микрофон занят или недоступен. Проверьте выбранное устройство.'
+  }
+  return 'Не удалось запустить микрофон. Проверьте устройство и откройте сайт через HTTPS или localhost.'
 }
-async function start() {
-  release()
-  const ticket = generation
-  set('idle')
+async function start(pending = requestVoiceCapture()) {
+  releaseCapture()
+  capture = pending
+  review.value = false
+  transcript.value = ''
+  state.value = 'requesting_permission'
   note.value = 'Разрешите доступ к микрофону для этого сайта.'
   try {
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error('SecureContext')
-    const audio = new AudioContext()
-    context = audio
-    const resume = audio.resume()
-    void resume.catch(() => {})
-    const captured = await navigator.mediaDevices.getUserMedia({ audio: true })
-    if (!alive || ticket !== generation) {
-      captured.getTracks().forEach((t) => t.stop())
-      return
+    const { audio, stream } = await pending.ready
+    if (!alive || capture !== pending) return
+    sampleRate = audio.sampleRate
+    elapsed = spoken = lastSound = 0
+    source = audio.createMediaStreamSource(stream)
+    const meter = audio.createAnalyser()
+    meter.fftSize = 2048
+    meter.smoothingTimeConstant = 0.74
+    source.connect(meter)
+    analyser.value = meter
+    worklet = new AudioWorkletNode(audio, 'bubi-pcm-capture', {
+      channelCount: 1,
+      channelCountMode: 'explicit',
+    })
+    worklet.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
+      if (state.value !== 'listening') return
+      chunks.push(data)
+      const seconds = data.length / sampleRate
+      elapsed += seconds
+      let power = 0
+      for (const value of data) power += value * value
+      if (Math.sqrt(power / data.length) >= 0.009) {
+        spoken += seconds
+        lastSound = elapsed
+      }
+      if (
+        elapsed >= 25 ||
+        (spoken < 0.16 && elapsed >= 8) ||
+        (spoken >= 0.16 && elapsed - lastSound >= 1.5)
+      )
+        void finishRecording()
     }
-    stream = captured
-    await resume
-    if (!alive || ticket !== generation) return
-    const node = audio.createAnalyser()
-    node.fftSize = 2048
-    node.smoothingTimeConstant = 0.74
-    source = audio.createMediaStreamSource(captured)
-    source.connect(node)
-    analyser.value = node
-    for (const track of captured.getAudioTracks())
-      track.onended = () => {
-        release()
-        note.value = 'Микрофон отключён. Проверьте устройство и повторите.'
-        set('error')
-      }
-    set('listening')
-    note.value = 'Произнесите запрос'
-  } catch (e) {
-    if (!alive || ticket !== generation) return
-    release()
-    note.value =
-      e instanceof Error && e.name === 'NotAllowedError'
-        ? recognitionErrors['not-allowed']!
-        : 'Микрофон недоступен. Проверьте устройство, разрешения и подключение через HTTPS или localhost.'
-    set('error')
-    return
-  }
-  const visualOnly = () => {
-    note.value =
-      'Микрофон активен. Кольцо реагирует на звук. Для отправки запроса используйте текстовый чат.'
-  }
-  const w = window as typeof window & {
-    SpeechRecognition?: new () => Recognition
-    webkitSpeechRecognition?: new () => Recognition
-  }
-  const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition
-  if (!Ctor) {
-    visualOnly()
-    return
-  }
-  const r = new Ctor()
-  if (!('processLocally' in r)) {
-    visualOnly()
-    return
-  }
-  recognition = r
-  r.processLocally = true
-  r.lang = 'ru-RU'
-  r.onstart = () => {
-    if (alive) {
-      note.value = 'Произнесите запрос'
-      set('listening')
+    source.connect(worklet)
+    // The processor writes no output. Connection keeps the audio graph active.
+    worklet.connect(audio.destination)
+    for (const track of stream.getAudioTracks()) {
+      track.onended = () => fail('Микрофон отключён. Проверьте устройство и повторите.')
     }
-  }
-  r.onerror = (e) => {
-    if (alive && e.error !== 'aborted') {
-      if (e.error === 'language-not-supported' || e.error === 'service-not-allowed') {
-        r.onend = null
-        visualOnly()
-        return
-      }
-      release()
-      note.value =
-        recognitionErrors[e.error] ??
-        'Не удалось запустить распознавание речи (' +
-          e.error +
-          '). Можно повторить попытку или перейти к тексту.'
-      set('error')
-    }
-  }
-  r.onend = () => {
-    if (alive && state.value === 'listening') stop()
-  }
-  r.onresult = async (e) => {
-    const text = e.results[0]?.[0]?.transcript
-    if (!text || !alive) return
-    release()
-    note.value = text
-    set('processing')
-    try {
-      const reply = await props.submit(text)
-      if (!alive) return
-      note.value = reply
-      const voice = window.speechSynthesis
-        ?.getVoices()
-        .find((v) => v.localService && v.lang.startsWith('ru'))
-      if (!voice) {
-        set('paused')
-        return
-      }
-      utterance = new SpeechSynthesisUtterance(reply)
-      utterance.voice = voice
-      utterance.onstart = () => {
-        if (alive) set('speaking')
-      }
-      utterance.onend = () => {
-        if (alive) set('paused')
-      }
-      utterance.onerror = () => {
-        if (alive) set('paused')
-      }
-      speechSynthesis.speak(utterance)
-    } catch {
-      if (alive) {
-        note.value = 'Не удалось получить ответ. Запрос сохранён в чате.'
-        set('error')
-      }
-    }
-  }
-  try {
-    r.start()
-  } catch {
-    visualOnly()
+    state.value = 'listening'
+    note.value = 'Говорите. Буби завершит запись после паузы.'
+  } catch (error) {
+    if (alive && capture === pending) fail(microphoneError(error))
   }
 }
+async function finishRecording() {
+  if (state.value !== 'listening') return
+  const recorded = chunks
+  releaseCapture()
+  if (spoken < 0.16) {
+    state.value = 'paused'
+    note.value = 'Речь не обнаружена. Нажмите «Продолжить» и повторите.'
+    return
+  }
+  state.value = 'transcribing'
+  note.value = 'При первом использовании браузер загружает модель. Запись остаётся на устройстве.'
+  const controller = new AbortController()
+  transcription = controller
+  try {
+    const audio = await toSpeechAudio(recorded, sampleRate)
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120000)])
+    const text = await localSpeechToText.transcribe(audio, signal)
+    if (!alive || controller.signal.aborted) return
+    transcript.value = text
+    review.value = Boolean(text)
+    state.value = 'paused'
+    note.value = text
+      ? 'Проверьте текст перед отправкой.'
+      : 'Речь не распознана. Попробуйте ещё раз.'
+  } catch (error) {
+    if (alive && !controller.signal.aborted) {
+      fail(
+        error instanceof Error && error.name !== 'TimeoutError'
+          ? error.message
+          : 'Распознавание заняло слишком много времени. Попробуйте ещё раз.',
+      )
+    }
+  } finally {
+    if (transcription === controller) transcription = undefined
+  }
+}
+function pause() {
+  releaseCapture()
+  note.value = 'Запись приостановлена. Нажмите «Продолжить», чтобы начать новую запись.'
+  state.value = 'paused'
+}
+async function sendTranscript() {
+  const text = transcript.value.trim()
+  if (!text || state.value !== 'paused') return
+  state.value = 'processing'
+  note.value = 'Отправляю запрос Буби.'
+  try {
+    const reply = await props.submit(text)
+    if (!alive) return
+    transcript.value = ''
+    const voice = window.speechSynthesis
+      ?.getVoices()
+      .find((item) => item.localService && item.lang.startsWith('ru'))
+    if (!voice || !reply) {
+      emit('close')
+      return
+    }
+    note.value = reply
+    utterance = new SpeechSynthesisUtterance(reply)
+    utterance.voice = voice
+    utterance.onstart = () => {
+      if (alive) state.value = 'speaking'
+    }
+    let completed = false
+    const finishSpeaking = () => {
+      if (!alive || completed) return
+      completed = true
+      clearTimeout(speechTimer)
+      emit('close')
+    }
+    utterance.onend = utterance.onerror = finishSpeaking
+    speechTimer = setTimeout(finishSpeaking, 15000)
+    window.speechSynthesis.speak(utterance)
+  } catch {
+    if (!alive) return
+    state.value = 'paused'
+    note.value = 'Буби не ответил. Повторите отправку или вернитесь в чат.'
+  }
+}
+
 onMounted(() => {
   const el = traveler.value
   if (el && props.origin) {
@@ -224,36 +236,75 @@ onMounted(() => {
       gsap.from('canvas', { opacity: 0, scale: 0.83, delay: 0.18, duration: 0.55 })
     })
   }
-  void start()
+  if (props.pending) void start(props.pending)
 })
 onBeforeUnmount(() => {
   alive = false
-  release()
+  releaseCapture()
+  transcription?.abort()
+  clearTimeout(speechTimer)
   if (utterance) window.speechSynthesis?.cancel()
   motion?.revert()
 })
 </script>
+
 <template>
   <section ref="root" class="voice">
-    <BubiAudioVisualizer :phase="state" :analyser="analyser"
-      ><div ref="traveler" class="voice-traveler">
-        <BubiOrb
-          :state="state === 'processing' ? 'thinking' : state === 'paused' ? 'idle' : state"
-        /></div
-    ></BubiAudioVisualizer>
-    <h1>{{ labels[state] }}</h1>
+    <BubiAudioVisualizer :phase="state" :analyser="analyser">
+      <div ref="traveler" class="voice-traveler"><BubiOrb :state="mascot" /></div>
+    </BubiAudioVisualizer>
+    <h1>{{ review && state === 'paused' ? 'Проверьте расшифровку' : labels[state] }}</h1>
     <p role="status">{{ note }}</p>
-
+    <form v-if="review && state !== 'speaking'" class="voice-transcript composer" @submit.prevent="sendTranscript">
+      <textarea
+        v-model="transcript"
+        rows="2"
+        aria-label="Распознанный текст"
+        :disabled="state === 'processing'"
+      />
+      <button type="submit" class="primary" :disabled="state !== 'paused' || !transcript.trim()">
+        Отправить текст
+      </button>
+    </form>
     <div class="voice-buttons">
-      <button aria-label="Текстовый ввод" @click="emit('close')"><Keyboard /></button
-      ><button class="primary" aria-label="Остановить голосовой режим" @click="emit('close')">
-        <Square /></button
-      ><button
-        :disabled="state === 'processing' || state === 'idle'"
-        :aria-label="state === 'error' ? 'Повторить' : state === 'paused' ? 'Продолжить' : 'Пауза'"
-        @click="state === 'paused' || state === 'error' ? start() : stop()"
+      <button
+        type="button"
+        aria-label="Текстовый ввод"
+        @click="emit('close', transcript || undefined)"
       >
-        <Play v-if="state === 'paused' || state === 'error'" /><Pause v-else />
+        <Keyboard />
+      </button>
+      <button
+        v-if="state === 'listening'"
+        type="button"
+        class="primary"
+        aria-label="Остановить запись"
+        @click="finishRecording"
+      >
+        <Square />
+      </button>
+      <button
+        v-else-if="state === 'idle' || state === 'error' || state === 'paused'"
+        class="primary"
+        type="button"
+        :aria-label="
+          state === 'idle' ? 'Включить микрофон' : state === 'paused' ? 'Продолжить' : 'Повторить'
+        "
+        @click="start()"
+      >
+        <Mic v-if="state === 'idle'" /><Play v-else />
+      </button>
+      <button
+        v-else
+        type="button"
+        class="primary"
+        aria-label="Остановить голосовой режим"
+        @click="emit('close', transcript || undefined)"
+      >
+        <Square />
+      </button>
+      <button v-if="state === 'listening'" type="button" aria-label="Пауза" @click="pause">
+        <Pause />
       </button>
     </div>
   </section>
@@ -270,5 +321,13 @@ onBeforeUnmount(() => {
 }
 .voice p {
   min-height: 2.8em;
+}
+.voice-transcript {
+  text-align: left;
+}
+.voice-transcript button {
+  border-radius: 9px;
+  padding: 7px 12px;
+  margin-top: 8px;
 }
 </style>
