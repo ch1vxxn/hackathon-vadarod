@@ -56,6 +56,12 @@ wheels/
 logs/
 *.log
 
+# === Local PostgreSQL Data ===
+.pgdata/
+
+# === Setup scripts ===
+setup_db.py
+
 # === IDEs & OS ===
 .vscode/
 .idea/
