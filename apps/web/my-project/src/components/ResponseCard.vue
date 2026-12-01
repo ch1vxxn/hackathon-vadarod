@@ -12,7 +12,13 @@ import ExplanationCard from './cards/ExplanationCard.vue'
 import SearchCard from './cards/SearchCard.vue'
 import ErrorCard from './cards/ErrorCard.vue'
 import ClarificationCard from './cards/ClarificationCard.vue'
-const props = defineProps<{ m: Message; active?: Draft | null; busy: boolean; sentAt?: string }>()
+const props = defineProps<{
+  m: Message
+  active?: Draft | null
+  busy: boolean
+  canChoose?: boolean
+  sentAt?: string
+}>()
 const emit = defineEmits<{
   decision: [Draft, 'confirm' | 'cancel']
   explain: [string]
@@ -53,10 +59,13 @@ const active = computed(() =>
 <template>
   <article ref="root" class="response" :class="{ mine: m.role === 'user' }">
     <small v-if="m.role !== 'user'" class="byline"><i></i>BUBI</small>
-    <ClarificationCard v-if="m.kind === 'clarification'" :text="m.text" /><ErrorCard
-      v-else-if="m.kind === 'error'"
+    <ClarificationCard
+      v-if="m.kind === 'clarification'"
       :text="m.text"
-    />
+      :data="m.data"
+      :can-choose="canChoose && !busy"
+      @choose="emit('edit', $event)"
+    /><ErrorCard v-else-if="m.kind === 'error'" :text="m.text" />
     <p v-else :class="{ 'message-bubble': m.role === 'user' }">{{ m.text }}</p>
     <DraftCard v-if="m.kind === 'draft'" :data="active ?? m.data" /><ForecastCard
       v-if="m.kind === 'forecast'"

@@ -9,30 +9,63 @@ export interface Draft {
   recipientAccount: string
   purpose: string
   commission: string | null
+  recipientUnp?: string
+  recipientBic?: string
+  sourceDocumentId?: number
+  availableBalance?: string
+}
+export interface SearchItem {
+  documentId: number
+  date: string
+  amount: string
+  currency: string
+  purpose: string
+  status: string
+  recipientName?: string
+}
+export interface ForecastItem {
+  date: string
+  amount: string
+  source: string
+  label?: string
+  estimated?: boolean
+}
+export interface Deficit {
+  date: string
+  amount: string
+}
+export interface IncomeScenario {
+  items: ForecastItem[]
+  remaining: string
+  firstDeficit: Deficit | null
 }
 interface Payloads {
   user_text: Record<string, never>
-  clarification: { missing: string[] }
-  search_result: {
-    items: {
-      documentId: number
-      date: string
-      amount: string
-      currency: string
-      purpose: string
-      status: string
-    }[]
+  clarification: {
+    missing: string[]
+    accounts?: string[]
+    suggestedAccount?: string | null
+    candidates?: { name: string; unp: string }[]
+    items?: SearchItem[]
+    sourceDocumentId?: number
+    deficit?: string
+    currency?: string
   }
+  search_result: { items: SearchItem[] }
   draft: Draft
   forecast: {
+    account?: string
     asOf: string
     until: string
     balance: string
     currency: string
     remaining: string
-    items: { date: string; amount: string; source: string }[]
+    items: ForecastItem[]
     assumptions?: string[]
     commission: string | null
+    firstDeficit?: Deficit | null
+    unknownExpenses?: string[]
+    incomeScenario?: IncomeScenario | null
   }
   payment_status: { draftId: string; documentId?: number; status: string }
   explanation: { steps: string[]; sources: string[]; assumptions: string[] }

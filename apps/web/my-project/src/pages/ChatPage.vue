@@ -247,6 +247,7 @@ function removeAttachment() {
           :sent-at="chat.sentTimes[m.messageId]"
           :active="i === activeIndex ? chat.conversation?.activeDraft : null"
           :busy="chat.busy"
+          :can-choose="i === chat.messages.length - 1"
           @decision="chat.decide"
           @explain="chat.explain"
           @retry="retry(i)"

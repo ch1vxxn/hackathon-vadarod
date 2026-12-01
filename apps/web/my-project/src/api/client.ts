@@ -1,4 +1,11 @@
-import { ApiError, type Adapter, type Conversation, type Message } from './types'
+import {
+  ApiError,
+  type Action,
+  type Adapter,
+  type Conversation,
+  type Draft,
+  type Message,
+} from './types'
 
 export const baseURL = (import.meta.env.VITE_API_BASE_URL || '/bubi/v1').replace(/\/+$/, '')
 export const demo = import.meta.env.VITE_BUBI_MODE === 'demo'
@@ -18,23 +25,141 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function isB3Message(value: unknown): value is Message {
+const actions: readonly Action[] = ['confirm', 'cancel', 'explain', 'retry']
+const string = (value: unknown): value is string => typeof value === 'string'
+const nonEmpty = (value: unknown): value is string => string(value) && value.length > 0
+const integer = (value: unknown): value is number => Number.isSafeInteger(value)
+const decimalAmount = (value: unknown): value is string =>
+  string(value) && /^-?\d+(?:\.\d{1,2})?$/.test(value)
+
+function arrayOf<T>(value: unknown, item: (value: unknown) => value is T): value is T[] {
+  return Array.isArray(value) && value.every(item)
+}
+
+function optional(value: unknown, check: (value: unknown) => boolean): boolean {
+  return value === undefined || check(value)
+}
+
+function nullable(value: unknown, check: (value: unknown) => boolean): boolean {
+  return value === null || check(value)
+}
+
+function isDraft(value: unknown): value is Draft {
   return (
     object(value) &&
-    typeof value.messageId === 'string' &&
-    !!value.messageId &&
-    typeof value.traceId === 'string' &&
-    !!value.traceId &&
-    typeof value.text === 'string' &&
-    Array.isArray(value.actions) &&
-    object(value.data) &&
-    ((value.role === 'user' && value.kind === 'user_text') ||
-      (value.role === 'assistant' &&
-        (value.kind === 'clarification' ||
-          value.kind === 'error' ||
-          value.kind === 'search_result' ||
-          value.kind === 'draft')))
+    nonEmpty(value.draftId) &&
+    integer(value.version) &&
+    value.version >= 1 &&
+    decimalAmount(value.amount) &&
+    nonEmpty(value.currency) &&
+    nonEmpty(value.payerAccount) &&
+    nonEmpty(value.recipientName) &&
+    nonEmpty(value.recipientAccount) &&
+    string(value.purpose) &&
+    nullable(value.commission, decimalAmount) &&
+    optional(value.recipientUnp, string) &&
+    optional(value.recipientBic, string) &&
+    optional(value.sourceDocumentId, integer) &&
+    optional(value.availableBalance, decimalAmount)
   )
+}
+
+function isSearchItem(value: unknown): value is Message<'search_result'>['data']['items'][number] {
+  return (
+    object(value) &&
+    integer(value.documentId) &&
+    nonEmpty(value.date) &&
+    decimalAmount(value.amount) &&
+    nonEmpty(value.currency) &&
+    string(value.purpose) &&
+    nonEmpty(value.status) &&
+    optional(value.recipientName, string)
+  )
+}
+
+function isCandidate(value: unknown): value is { name: string; unp: string } {
+  return object(value) && nonEmpty(value.name) && nonEmpty(value.unp)
+}
+
+function isForecastItem(value: unknown): value is Message<'forecast'>['data']['items'][number] {
+  return (
+    object(value) &&
+    nonEmpty(value.date) &&
+    decimalAmount(value.amount) &&
+    nonEmpty(value.source) &&
+    optional(value.label, string) &&
+    optional(value.estimated, (item) => typeof item === 'boolean')
+  )
+}
+
+function isDeficit(value: unknown): boolean {
+  return object(value) && nonEmpty(value.date) && decimalAmount(value.amount)
+}
+
+function isIncomeScenario(value: unknown): boolean {
+  return (
+    object(value) &&
+    arrayOf(value.items, isForecastItem) &&
+    decimalAmount(value.remaining) &&
+    nullable(value.firstDeficit, isDeficit)
+  )
+}
+
+function isForecast(value: Record<string, unknown>): boolean {
+  return (
+    nonEmpty(value.asOf) &&
+    nonEmpty(value.until) &&
+    nonEmpty(value.currency) &&
+    decimalAmount(value.balance) &&
+    decimalAmount(value.remaining) &&
+    arrayOf(value.items, isForecastItem) &&
+    nullable(value.commission, decimalAmount) &&
+    optional(value.account, nonEmpty) &&
+    optional(value.assumptions, (item) => arrayOf(item, string)) &&
+    optional(value.unknownExpenses, (item) => arrayOf(item, string)) &&
+    optional(value.firstDeficit, (item) => nullable(item, isDeficit)) &&
+    optional(value.incomeScenario, (item) => nullable(item, isIncomeScenario))
+  )
+}
+
+type LiveKind = 'user_text' | 'clarification' | 'error' | 'search_result' | 'draft' | 'forecast'
+
+function isLiveMessage(value: unknown): value is Message<LiveKind> {
+  if (
+    !object(value) ||
+    !nonEmpty(value.messageId) ||
+    !nonEmpty(value.traceId) ||
+    !string(value.text) ||
+    !arrayOf(value.actions, (item): item is Action => actions.some((action) => action === item)) ||
+    !object(value.data)
+  )
+    return false
+  if (value.role === 'user') return value.kind === 'user_text'
+  if (value.role !== 'assistant') return false
+  const data = value.data
+  switch (value.kind) {
+    case 'clarification':
+      return (
+        arrayOf(data.missing, string) &&
+        optional(data.accounts, (item) => arrayOf(item, nonEmpty)) &&
+        optional(data.suggestedAccount, (item) => nullable(item, nonEmpty)) &&
+        optional(data.candidates, (item) => arrayOf(item, isCandidate)) &&
+        optional(data.items, (item) => arrayOf(item, isSearchItem)) &&
+        optional(data.sourceDocumentId, integer) &&
+        optional(data.deficit, decimalAmount) &&
+        optional(data.currency, nonEmpty)
+      )
+    case 'error':
+      return nonEmpty(data.code) && optional(data.currentDraft, isDraft)
+    case 'search_result':
+      return arrayOf(data.items, isSearchItem)
+    case 'draft':
+      return isDraft(data)
+    case 'forecast':
+      return isForecast(data)
+    default:
+      return false
+  }
 }
 
 function invalidResponse(): never {
@@ -69,13 +194,12 @@ async function request(path: string, body?: unknown): Promise<unknown> {
     )
   }
   if (!res.ok) {
-
-    const error = isB3Message(data) && data.kind === 'error' ? data : undefined
+    const error = isLiveMessage(data) && data.kind === 'error' ? data : undefined
 
     throw new ApiError(
       res.status,
       errors[res.status] ?? 'Сервис временно недоступен. Повторите запрос.',
-      undefined,
+      error?.data.currentDraft,
       error?.traceId,
       error?.data.code,
     )
@@ -97,7 +221,8 @@ const live: Adapter = {
       !object(value) ||
       value.conversationId !== key ||
       !Array.isArray(value.messages) ||
-      !value.messages.every(isB3Message)
+      !value.messages.every(isLiveMessage) ||
+      (value.activeDraft !== null && !isDraft(value.activeDraft))
     )
       invalidResponse()
     return { conversationId: key, messages: value.messages, activeDraft: value.activeDraft }
@@ -109,7 +234,7 @@ const live: Adapter = {
       channel: 'WEB',
       inputMode,
     })
-    if (!isB3Message(value) || value.role !== 'assistant') invalidResponse()
+    if (!isLiveMessage(value) || value.role !== 'assistant') invalidResponse()
     return value
   },
 }

@@ -1,7 +1,10 @@
-// Exercise the Web HTTP client against responses shaped like the B2 contract.
+// Exercise the Web UI against responses shaped like the live chat contract.
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const { chromium } = require('playwright')
+const fixtures = require('../src/api/fixtures.json')
+
+const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
 
 ;(async () => {
   const { createServer } = await import('vite')
@@ -29,6 +32,7 @@ const { chromium } = require('playwright')
     const stored = new Map()
     let creates = 0
     let nextFailure
+    let nextReply
     let browserTimeout = false
     await page.addInitScript(() => {
       const timeout = AbortSignal.timeout.bind(AbortSignal)
@@ -91,7 +95,10 @@ const { chromium } = require('playwright')
         text: 'Уточните, какую операцию вы хотите выполнить.',
         data: { missing: ['intent'] },
         actions: [],
+        ...nextReply,
       }
+      nextReply = undefined
+      if (reply.kind === 'draft') state.activeDraft = reply.data
       state.messages.push(
         {
           messageId: randomUUID(),
@@ -174,8 +181,78 @@ const { chromium } = require('playwright')
     await page.reload()
     await dislike.waitFor()
     assert.equal(await dislike.getAttribute('aria-pressed'), 'true')
+
+    const sendReply = async (text, kind, data, answer) => {
+      nextReply = { kind, data, text: answer }
+      await input.fill(text)
+      await submit()
+      await page.getByText(answer, { exact: true }).waitFor()
+    }
+    const search = fixture('search_result')
+    await sendReply('Найди оплату Альфе', 'search_result', search, 'Найдена операция Альфе.')
+    await page.getByText('Банковский документ № 20095193', { exact: true }).waitFor()
+
+    const original = {
+      ...fixture('draft'),
+      draftId: randomUUID(),
+      version: 1,
+      sourceDocumentId: 20095193,
+      availableBalance: '24950.00',
+    }
+    await sendReply(
+      'Подготовь платёж',
+      'clarification',
+      {
+        missing: ['payerAccount'],
+        accounts: [original.payerAccount],
+        suggestedAccount: original.payerAccount,
+      },
+      'Укажите счёт списания.',
+    )
+    const sentCount = attempts.length
+    await page.getByRole('button', { name: original.payerAccount, exact: true }).click()
+    assert.equal(await input.inputValue(), original.payerAccount)
+    assert.equal(attempts.length, sentCount)
+    await sendReply(original.payerAccount, 'draft', original, 'Черновик на 1000 BYN готов.')
+    await page.getByText('Симуляция · Черновик v1', { exact: true }).waitFor()
+
+    const updated = { ...original, version: 2, amount: '1100.00' }
+    await sendReply('Измени сумму на 1100', 'draft', updated, 'Черновик на 1100 BYN готов.')
+    await page.getByText('Симуляция · Черновик v2', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Подтвердить' }).count(), 0)
+
+    const projection = {
+      ...fixture('forecast'),
+      account: original.payerAccount,
+      balance: '18.00',
+      items: [{ date: '2026-12-01', amount: '100.00', source: 'user', label: 'Платёж' }],
+      remaining: '-82.00',
+      firstDeficit: { date: '2026-12-01', amount: '82.00' },
+      unknownExpenses: ['Аренда: укажите положительную сумму и дату.'],
+      incomeScenario: {
+        items: [{ date: '2026-12-03', amount: '120.00', source: 'user' }],
+        remaining: '38.00',
+        firstDeficit: { date: '2026-12-01', amount: '82.00' },
+      },
+    }
+    await sendReply('Посчитай прогноз', 'forecast', projection, 'Прогноз получен.')
+    await page.getByText('Неучтённые расходы', { exact: true }).waitFor()
+    await page.getByText(projection.unknownExpenses[0], { exact: true }).waitFor()
+    const alternate = page.getByRole('region', { name: 'Прогноз с поступлениями' })
+    await alternate.getByText('38,00 BYN', { exact: true }).waitFor()
+    await alternate.getByText(/Первый дефицит 2026-12-01.*82,00 BYN/).waitFor()
+    await page.reload()
+    await page.getByText('Прогноз получен.', { exact: true }).waitFor()
+    await page.getByText('Симуляция · Черновик v2', { exact: true }).waitFor()
+
+    state.activeDraft = { ...updated, version: 'two' }
+    await page.reload()
+    await alert.getByText(/некорректный ответ/).waitFor()
+    state.activeDraft = updated
+    await page.reload()
+    await page.getByText('Симуляция · Черновик v2', { exact: true }).waitFor()
     console.log(
-      'PASS · B2 browser contract, Bearer, clarification, retry, trace, reload, 400/401/409/500, disconnect, empty response, timeout',
+      'PASS · B2–B4 Web contract, retry, recovery, search, draft v2, forecast, deficit and reload',
     )
   } finally {
     await browser?.close()
