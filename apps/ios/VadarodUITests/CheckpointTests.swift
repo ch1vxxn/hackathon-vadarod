@@ -1,0 +1,185 @@
+import XCTest
+
+final class CheckpointTests: XCTestCase {
+    @MainActor
+    func testFixtureChatAndDraft() async throws {
+        let app = XCUIApplication()
+        app.launch()
+        let simulation = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Симуляция")).firstMatch
+        guard simulation.waitForExistence(timeout: 8) else {
+            throw XCTSkip("Сначала подключите симулятор к fixture_server.py")
+        }
+        app.buttons["openComposer"].tap()
+        let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
+        func send(_ text: String) {
+            composer.tap()
+            composer.typeText(text)
+            app.buttons["Отправить"].tap()
+        }
+        send("find")
+        XCTAssertTrue(element(containing: "2026-11-12", in: app).waitForExistence(timeout: 8))
+        guard let token = ProcessInfo.processInfo.environment["BUBI_FIXTURE_TOKEN"] else {
+            throw XCTSkip("Передайте TEST_RUNNER_BUBI_FIXTURE_TOKEN для проверки второго клиента.")
+        }
+        let peer = try await Self.webDraft(token: token)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        let open = app.buttons["openDraft"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        composer.tap()
+        composer.typeText("keep")
+        open.tap()
+        XCTAssertTrue(app.navigationBars["Черновик"].waitForExistence(timeout: 5))
+        XCTAssertTrue(element(containing: peer.draftId, in: app).exists)
+        XCTAssertTrue(element(containing: peer.amount + " " + peer.currency, in: app).exists)
+        XCTAssertTrue(element(containing: "Версия, " + String(peer.version), in: app).exists)
+        XCTAssertTrue(element(containing: peer.recipientAccount, in: app).exists)
+        XCTAssertTrue(app.buttons["Подтвердить"].exists)
+        XCTAssertTrue(app.buttons["Отмена"].exists)
+        XCUIDevice.shared.press(.home)
+        let updated = try await Self.webDraft(token: token)
+        app.activate()
+        XCTAssertEqual(updated.draftId, peer.draftId)
+        XCTAssertGreaterThan(updated.version, peer.version)
+        XCTAssertTrue(element(containing: "Версия, " + String(updated.version), in: app).waitForExistence(timeout: 8))
+        XCTAssertTrue(element(containing: updated.amount + " " + updated.currency, in: app).exists)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Черновик после обновления"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertEqual(composer.value as? String, "keep")
+    }
+
+    private struct LiveSettings {
+        let address: String
+        let token: String
+        let dialog: String
+
+        init() throws {
+            let env = ProcessInfo.processInfo.environment
+            guard let address = env["B2_URL"], let token = env["B2_TOKEN"], let dialog = env["B2_DIALOG"] else {
+                throw XCTSkip("Для проверки живого B2 передайте адрес, токен и ID диалога в окружении тестового раннера.")
+            }
+            self.address = address
+            self.token = token
+            self.dialog = dialog
+        }
+    }
+
+    @MainActor
+    func testConnectUsingLiveSettings() throws {
+        let settings = try LiveSettings()
+        let app = launchLive(settings)
+        app.buttons["settings"].tap()
+        XCTAssertEqual(app.textFields["server"].value as? String, settings.address)
+        XCTAssertEqual(app.textFields["dialog"].value as? String, settings.dialog)
+        app.buttons["Закрыть"].tap()
+        app.buttons["openComposer"].tap()
+        XCTAssertTrue(element(containing: "Уточните", in: app).waitForExistence(timeout: 12))
+        XCTAssertFalse(app.buttons["openDraft"].exists)
+    }
+
+    @MainActor
+    private func launchLive(_ settings: LiveSettings) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["BUBI_FIXTURE_URL"] = settings.address
+        app.launchEnvironment["BUBI_FIXTURE_TOKEN"] = settings.token
+        app.launchEnvironment["BUBI_FIXTURE_DIALOG"] = settings.dialog
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    func testLiveSharedHistoryAndTrace() async throws {
+        let settings = try LiveSettings()
+        let app = launchLive(settings)
+        XCTAssertFalse(element(containing: "Симуляция", in: app).exists)
+        app.buttons["openComposer"].tap()
+        let messages = try await Self.history(settings)
+        let webText = ProcessInfo.processInfo.environment["B2_WEB_TEXT"] ?? "Тест с Web"
+        let webIndex = try XCTUnwrap(messages.lastIndex { $0.role == "user" && $0.text == webText })
+        let webReply = try XCTUnwrap(messages.dropFirst(webIndex + 1).first)
+        let webButton = app.buttons["trace-" + webReply.traceId]
+        XCTAssertTrue(webButton.waitForExistence(timeout: 8))
+        reveal(webButton, in: app)
+        XCTAssertTrue(element(containing: webText, in: app).exists)
+        capture("01-web-history", app)
+        let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
+        composer.tap()
+        composer.typeText("Тест с iPhone")
+        app.buttons["Отправить"].tap()
+        let ownText = element(containing: "Тест с iPhone", in: app)
+        XCTAssertTrue(ownText.waitForExistence(timeout: 8))
+        let updated = try await Self.history(settings)
+        let sent = try XCTUnwrap(updated.lastIndex { $0.role == "user" && $0.text == "Тест с iPhone" })
+        let reply = try XCTUnwrap(updated.dropFirst(sent + 1).first)
+        let button = app.buttons["trace-" + reply.traceId]
+        XCTAssertTrue(button.waitForExistence(timeout: 8))
+        reveal(button, in: app)
+        capture("02-ios-response", app)
+        button.tap()
+        XCTAssertTrue(app.navigationBars["Трассировка"].waitForExistence(timeout: 5))
+        XCTAssertTrue(element(containing: reply.traceId, in: app).exists)
+        capture("03-trace-sheet", app)
+        app.terminate()
+        app.launch()
+        app.buttons["openComposer"].tap()
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        XCTAssertTrue(ownText.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["openDraft"].exists)
+        XCTAssertFalse(app.buttons["Подтвердить"].exists)
+    }
+
+    private struct HistoryMessage: Decodable {
+        let role, text, traceId: String
+    }
+
+    private static func history(_ settings: LiveSettings) async throws -> [HistoryMessage] {
+        struct History: Decodable { let messages: [HistoryMessage] }
+        let base = try XCTUnwrap(URL(string: settings.address))
+        var request = URLRequest(url: base.appending(path: "conversations").appending(path: settings.dialog))
+        request.setValue("Bearer " + settings.token, forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(History.self, from: data).messages
+    }
+
+    @MainActor
+    private func reveal(_ button: XCUIElement, in app: XCUIApplication) {
+        let scroll = app.scrollViews.firstMatch
+        for _ in 0..<12 where !button.isHittable { scroll.swipeUp() }
+    }
+
+    @MainActor
+    private func capture(_ name: String, _ app: XCUIApplication) {
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    private func element(containing text: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    private struct PeerDraft: Decodable {
+        let draftId, amount, currency, recipientAccount: String
+        let version: Int
+    }
+
+    private static func webDraft(token: String) async throws -> PeerDraft {
+        struct Response: Decodable { let data: PeerDraft }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:8765/bubi/v1/conversations/fixture-dialog/messages"))
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-ID")
+        request.httpBody = try JSONEncoder().encode(["text": "Черновик с веба", "channel": "WEB", "clientMessageId": UUID().uuidString])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-BUBI-Simulation"), "fixtures")
+        return try JSONDecoder().decode(Response.self, from: data).data
+    }
+}

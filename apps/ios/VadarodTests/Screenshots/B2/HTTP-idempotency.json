@@ -1,0 +1,31 @@
+{
+  "conversationId": "273faae7-e30f-4599-b030-f453109a92d5",
+  "clientMessageId": "0d926265-dc5b-45bc-a5f5-7ec7edff4e4b",
+  "route": "conversations/273faae7-e30f-4599-b030-f453109a92d5/messages",
+  "initialMessageCount": 0,
+  "first": {
+    "status": 200,
+    "messageId": "f99c1a6b-d52b-45ff-84fd-f327defe0f2b",
+    "messageCount": 2
+  },
+  "repeat": {
+    "status": 200,
+    "messageId": "f99c1a6b-d52b-45ff-84fd-f327defe0f2b",
+    "messageCount": 2
+  },
+  "conflict": {
+    "status": 409,
+    "response": {
+      "messageId": "4885c925-bae4-4128-bc01-a952dacb98d3",
+      "traceId": "9f32de78-88fe-4134-a92b-9c2e6a8b08e5",
+      "role": "assistant",
+      "kind": "error",
+      "text": "Этот clientMessageId уже использован с другими параметрами.",
+      "data": {
+        "code": "IDEMPOTENCY_CONFLICT"
+      },
+      "actions": []
+    },
+    "messageCount": 2
+  }
+}
