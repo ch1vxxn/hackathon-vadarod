@@ -35,7 +35,7 @@ struct Message: Decodable, Identifiable, Sendable {
         switch kind {
         case "user_text": return .user
         case "assistant_text": return .assistant
-        case "clarification": return .clarification(try box.decode(Payload.Missing.self, forKey: .data).missing)
+        case "clarification": return .clarification(try box.decode(Payload.Clarification.self, forKey: .data))
         case "search_result": return .search(try box.decode(Payload.Results.self, forKey: .data).items)
         case "draft": return .draft(try box.decode(Draft.self, forKey: .data))
         case "forecast": return .forecast(try box.decode(Forecast.self, forKey: .data))

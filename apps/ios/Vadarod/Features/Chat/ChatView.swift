@@ -23,8 +23,9 @@ struct ChatView: View {
                         ForEach(openChat == nil ? (model.conversation?.messages ?? []) : []) { message in
                             MessageBubble(
                                 message: message,
-                                api: APIClient(settings: model.settings),
-                                retry: retryAction(for: message)
+                                retry: retryAction(for: message),
+                                choose: choiceAction(for: message),
+                                choicesEnabled: !model.working
                             )
                                 .transition(reduceMotion ? .opacity : .offset(y: 8).combined(with: .opacity))
                         }
@@ -63,6 +64,15 @@ struct ChatView: View {
             }
         }
         .task { if openChat == nil { composing = true } }
+    }
+
+    private func choiceAction(for message: Message) -> ((String) -> Void)? {
+        guard message.id == model.conversation?.messages.last?.id else { return nil }
+        return { reply in
+            guard !model.working, message.id == model.conversation?.messages.last?.id else { return }
+            model.input = reply
+            composing = true
+        }
     }
 
     private func retryAction(for message: Message) -> (() -> Void)? {

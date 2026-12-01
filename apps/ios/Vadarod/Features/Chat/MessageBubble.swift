@@ -1,11 +1,11 @@
 import SwiftUI
 
 struct MessageBubble: View {
-    @State private var showsTrace = false
     let message: Message
     var workspaceCard = false
-    var api: APIClient?
     var retry: (() -> Void)?
+    var choose: ((String) -> Void)?
+    var choicesEnabled = true
     @Environment(\.theme) var theme
     private var isUser: Bool { message.role == "user" }
 
@@ -90,9 +90,19 @@ struct MessageBubble: View {
                 if !explanation.sources.isEmpty { field("Источники", explanation.sources.joined(separator: "\n")) }
                 if !explanation.assumptions.isEmpty { field("Допущения", explanation.assumptions.joined(separator: "\n")) }
 
-            case let .clarification(missing):
-                Label("Уточнение: " + missing.joined(separator: ", "), systemImage: "questionmark.circle")
-                    .font(.subheadline).foregroundStyle(theme.accent)
+            case let .clarification(clarification):
+                ForEach(Array(clarification.choices.enumerated()), id: \.offset) { _, choice in
+                    if let choose {
+                        Button { choose(choice.reply) } label: {
+                            choiceRow(choice, interactive: true)
+                        }
+                        .buttonStyle(PressFeedbackStyle())
+                        .disabled(!choicesEnabled)
+                        .accessibilityHint("Подставляет вариант в поле сообщения")
+                    } else {
+                        choiceRow(choice, interactive: false)
+                    }
+                }
 
             case let .error(problem):
                 Label("Ошибка: " + problem.code, systemImage: "exclamationmark.triangle")
@@ -105,15 +115,6 @@ struct MessageBubble: View {
                 Button("Повторить запрос", action: retry)
                     .buttonStyle(SecondaryButton())
             }
-            if api != nil, message.traceId != nil, message.allowedActions.contains("explain") {
-                Button("Почему?") { showsTrace = true }
-                    .buttonStyle(PressFeedbackStyle())
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(theme.accent)
-            }
-        }
-        .sheet(isPresented: $showsTrace) {
-            if let api, let trace = message.traceId { TraceSheet(traceID: trace, api: api) }
         }
         .padding(16)
         .background(isUser ? theme.accentSoft : theme.surface)
@@ -122,6 +123,35 @@ struct MessageBubble: View {
         .padding(isUser ? .leading : .trailing, workspaceCard ? 0 : 22)
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
         .textSelection(.enabled)
+    }
+
+    private func choiceRow(_ choice: Payload.Clarification.Choice, interactive: Bool) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: choice.icon)
+                .foregroundStyle(theme.accent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(choice.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.text)
+                if let detail = choice.detail {
+                    Text(detail).font(.caption).foregroundStyle(theme.textSecondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if interactive {
+                Image(systemName: "arrow.turn.down.left")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(theme.accent)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(12)
+        .frame(minHeight: 44, alignment: .leading)
+        .background(theme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12))
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
     }
 
     private func forecastDetails(_ forecast: Forecast) -> some View {
