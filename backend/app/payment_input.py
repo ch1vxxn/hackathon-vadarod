@@ -15,7 +15,7 @@ _NUMBER = (
     r"[+\-−]?(?:[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+|[0-9]{1,15})(?:[.,][0-9]{1,2})?"
 )
 _WORD_AMOUNT = r"полторы тысячи|(?:одну? )?тысяч[ау]|две тысячи|три тысячи"
-_AMOUNT = rf"(?<![\w.,+\-−])(?P<amount>{_NUMBER}|{_WORD_AMOUNT})(?![\d.,])"
+AMOUNT_TOKEN = rf"(?<![\w.,+\-−])(?P<amount>{_NUMBER}|{_WORD_AMOUNT})(?![\d.,])"
 _DATE = r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})(?!\d)"
 _MONTHS = [
     "январ",
@@ -90,7 +90,7 @@ def _intent(text: str) -> Intent | None:
     return None
 
 
-def _currency(text: str) -> CurrencyCode | None:
+def parse_currency(text: str) -> CurrencyCode | None:
     if re.search(r"\b(?:rub|российск[а-яё]*\s+руб[а-яё]*)\b", text):
         return "RUB"
     if re.search(r"\b(?:usd|доллар[а-яё]*)\b", text):
@@ -102,17 +102,17 @@ def _currency(text: str) -> CurrencyCode | None:
     return None
 
 
-def _amount(text: str) -> Decimal | None:
+def parse_amount(text: str) -> Decimal | None:
     # Payment IDs, dates and agreement numbers are not amounts.
     without_dates = re.sub(_DATE, " ", text).strip()
     match = (
-        re.search(rf"{_AMOUNT}\s*(?:{_CURRENCY})\b", without_dates, re.IGNORECASE)
+        re.search(rf"{AMOUNT_TOKEN}\s*(?:{_CURRENCY})\b", without_dates, re.IGNORECASE)
         or re.search(
-            rf"\b(?:на|сумм[ауе])\s*[:=]?\s*{_AMOUNT}(?!\w)",
+            rf"\b(?:на|сумм[ауе])\s*[:=]?\s*{AMOUNT_TOKEN}(?!\w)",
             without_dates,
             re.IGNORECASE,
         )
-        or re.fullmatch(_AMOUNT, without_dates, re.IGNORECASE)
+        or re.fullmatch(AMOUNT_TOKEN, without_dates, re.IGNORECASE)
     )
     if match is None:
         return None
@@ -166,7 +166,7 @@ def parse_payment(text: str, *, missing: list[str] | None = None) -> PaymentInpu
     command = command.casefold().strip()
     result = PaymentInput(
         intent=_intent(command),
-        currency=_currency(command),
+        currency=parse_currency(command),
         purpose=purpose_text,
         same_contract=bool(
             re.search(r"\bпо тому же договору|\bто же назначение", command)
@@ -193,7 +193,7 @@ def parse_payment(text: str, *, missing: list[str] | None = None) -> PaymentInpu
         amount_text = (
             f"{amount_text[: reference.start()]} {amount_text[reference.end() :]}"
         )
-    result.amount = _amount(amount_text)
+    result.amount = parse_amount(amount_text)
     if result.amount is not None and re.search(r"\b(?:больше|меньше)\b", command):
         result.amount_delta = -result.amount if "меньше" in command else result.amount
         result.amount = None
