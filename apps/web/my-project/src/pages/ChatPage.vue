@@ -220,17 +220,24 @@ function removeAttachment() {
           v-for="(m, i) in chat.messages"
           :key="m.messageId"
           :m="m"
+          :sent-at="chat.sentTimes[m.messageId]"
           :active="i === activeIndex ? chat.conversation?.activeDraft : null"
           :busy="chat.busy"
           @decision="chat.decide"
           @explain="chat.explain"
           @retry="retry(i)"
+          @edit="fill"
         />
         <DraftCard
           v-if="activeIndex < 0 && chat.conversation?.activeDraft"
           :data="chat.conversation.activeDraft"
         />
-        <ResponseCard v-if="chat.explanation" :m="chat.explanation" :busy="chat.busy" />
+        <ResponseCard
+          v-if="chat.explanation"
+          :key="chat.explanation.messageId"
+          :m="chat.explanation"
+          :busy="chat.busy"
+        />
       </div>
       <div class="composer-wrap">
         <div v-if="!empty" class="assistant-presence">

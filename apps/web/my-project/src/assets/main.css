@@ -124,11 +124,18 @@ aside {
 .brandmark {
   width: 37px;
   height: 37px;
-  border-radius: 12px;
-  background: linear-gradient(140deg, #69d77e, #008453 65%);
+  flex: none;
+  border-radius: 9px;
+  background:
+    radial-gradient(ellipse at 92% 4%, #48bb8d 0%, transparent 65%),
+    linear-gradient(145deg, #187a57, #0b483a 68%, #092c24);
   color: white;
   display: grid;
   place-items: center;
+}
+.brandmark svg {
+  width: 84%;
+  height: 88%;
 }
 .brand small,
 .session small {
@@ -474,9 +481,6 @@ nav a.router-link-active {
   width: fit-content;
   max-width: 85%;
   align-self: flex-end;
-  border-radius: 18px 18px 4px 18px;
-  background: var(--mint);
-  padding: 11px 18px;
 }
 .response p,
 .details p,
