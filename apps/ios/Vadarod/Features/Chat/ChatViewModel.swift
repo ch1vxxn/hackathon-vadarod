@@ -18,6 +18,9 @@ final class ChatViewModel {
     var conversation: Conversation?
     var simulation = false
     var notice: String?
+    private(set) var draftChanges: [String] = []
+    private var uncertainPayment: APIClient.DraftRef?
+    var awaitingPayment: Bool { uncertainPayment != nil }
     private var context: ModelContext?
     private var pendingMessage: APIClient.Outgoing?
     private var busy = false
@@ -68,6 +71,8 @@ final class ChatViewModel {
         input = ""
         pendingMessage = nil
         notice = nil
+        uncertainPayment = nil
+        draftChanges = []
         state = .empty
         refresh()
     }
@@ -82,6 +87,8 @@ final class ChatViewModel {
         conversation = nil
         input = ""
         notice = nil
+        uncertainPayment = nil
+        draftChanges = []
         state = .loading
         refresh()
     }
@@ -92,7 +99,12 @@ final class ChatViewModel {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let disconnected = path.status == .unsatisfied
-            Task { @MainActor in self?.offline = disconnected }
+            Task { @MainActor in
+                guard let self else { return }
+                let reconnected = self.offline && !disconnected
+                self.offline = disconnected
+                if reconnected { self.refresh() }
+            }
         }
         monitor.start(queue: DispatchQueue(label: "com.vadarod.bubi.connectivity"))
         pathMonitor = monitor
@@ -122,6 +134,8 @@ final class ChatViewModel {
         input = ""
         pendingMessage = nil
         notice = nil
+        uncertainPayment = nil
+        draftChanges = []
         applyConversation(fresh, result: result)
     }
 
@@ -162,6 +176,18 @@ final class ChatViewModel {
             try? settings.save()
         }
         conversation = fresh
+        uncertainPayment = loadUncertainPayment()
+        if let ref = uncertainPayment,
+           let status = fresh.messages.reversed().compactMap({ message -> Payload.Status? in
+               guard case let .status(status) = message.payload,
+                     status.draftId == ref.draftId, status.version == ref.version else { return nil }
+               return status
+           }).first, status.status != "processing" {
+            clearPayment(ref)
+            setUncertainPayment(nil)
+            pendingMessage = nil
+            notice = "Статус платежа обновлён."
+        }
         simulation = result.simulation
         state = fresh.messages.isEmpty ? .empty : .content
         rememberCurrentChat()
@@ -225,6 +251,24 @@ final class ChatViewModel {
         case text(APIClient.Outgoing)
     }
 
+    private var uncertainPaymentKey: String { "uncertainPayment." + settings.cacheKey }
+
+    private func loadUncertainPayment() -> APIClient.DraftRef? {
+        guard let data = UserDefaults.standard.data(forKey: uncertainPaymentKey),
+              let ref = try? JSONDecoder().decode(APIClient.DraftRef.self, from: data),
+              savedPayment(ref) != nil else { return nil }
+        return ref
+    }
+
+    private func setUncertainPayment(_ ref: APIClient.DraftRef?) {
+        uncertainPayment = ref
+        if let ref, let data = try? JSONEncoder().encode(ref) {
+            UserDefaults.standard.set(data, forKey: uncertainPaymentKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: uncertainPaymentKey)
+        }
+    }
+
     private func paymentKey(_ ref: APIClient.DraftRef) -> String {
         "paymentAttempt." + settings.cacheKey + "." + ref.draftId + "." + String(ref.version)
     }
@@ -241,7 +285,7 @@ final class ChatViewModel {
 
     func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !working, ready, !text.isEmpty else { return }
+        guard !working, ready, !awaitingPayment, !text.isEmpty else { return }
         let ref = APIClient.DraftRef.forReply(text, draft: conversation?.activeDraft)
         if let ref, let previous = savedPayment(ref) {
             if case let .text(body) = previous, body.text == text {
@@ -258,7 +302,8 @@ final class ChatViewModel {
 
     func retry() {
         guard !working, !offline else { return }
-        if let pendingMessage { submit(pendingMessage) }
+        if awaitingPayment { refresh() }
+        else if let pendingMessage { submit(pendingMessage) }
         else { refresh() }
     }
 
@@ -269,7 +314,9 @@ final class ChatViewModel {
     }
 
     private func submit(_ body: APIClient.Outgoing) {
+        let previous = conversation?.activeDraft
         if let ref = body.draftRef { savePayment(.text(body), ref: ref) }
+        draftChanges = []
         pendingMessage = body
         notice = nil
         sendingMessage = true
@@ -282,9 +329,15 @@ final class ChatViewModel {
                     else { self.finishPayment(message, ref: ref) }
                 }
                 if self.input.trimmingCharacters(in: .whitespacesAndNewlines) == body.text { self.input = "" }
+            } catch let APIError.staleDraft(current, text) {
+                if let ref = body.draftRef { self.clearPayment(ref) }
+                self.showConflict(current, previous: previous, text: text)
             } catch APIError.server(409, let text) {
                 if let ref = body.draftRef { self.clearPayment(ref) }
                 self.notice = APIError.server(409, text).notice
+            } catch let error as APIError where error.needsPaymentReconciliation && body.draftRef != nil {
+                self.setUncertainPayment(body.draftRef)
+                throw error
             }
             self.pendingMessage = nil
             try await self.readConversation()
@@ -309,7 +362,7 @@ final class ChatViewModel {
     }
 
     func decide(_ decision: String, on draft: Draft) {
-        guard !working, ready,
+        guard !working, ready, !awaitingPayment,
               let active = conversation?.activeDraft, active.draftId == draft.draftId,
               active.version == draft.version,
               conversation?.actions(for: active).contains(decision) == true else { return }
@@ -319,7 +372,7 @@ final class ChatViewModel {
                 notice = "Сначала повторите исходное решение по этому черновику."
                 return
             }
-            performPayment(attempt, ref: ref, checking: nil)
+            performPayment(attempt, ref: ref, checking: nil, reconcile: true)
         } else {
             let attempt = PaymentAttempt.button(.init(actionId: UUID(), version: ref.version, decision: decision))
             performPayment(attempt, ref: ref, checking: nil)
@@ -338,10 +391,27 @@ final class ChatViewModel {
         performPayment(attempt, ref: ref, checking: message.id)
     }
 
-    private func performPayment(_ attempt: PaymentAttempt, ref: APIClient.DraftRef, checking messageID: String?) {
+    func reconcilePayment() {
+        guard !working, !offline, let ref = uncertainPayment, let attempt = savedPayment(ref) else { return }
+        performPayment(attempt, ref: ref, checking: nil, reconcile: true)
+    }
+
+    private func showConflict(_ current: Draft, previous: Draft?, text: String?) {
+        notice = text ?? "Черновик изменился. Проверьте актуальные реквизиты."
+        draftChanges = previous.map { current.changes(from: $0) } ?? []
+    }
+
+    private func performPayment(_ attempt: PaymentAttempt, ref: APIClient.DraftRef,
+                                checking messageID: String?, reconcile: Bool = false) {
+        let previous = conversation?.activeDraft
+        draftChanges = []
         savePayment(attempt, ref: ref)
         notice = nil
         run {
+            if reconcile {
+                try await self.readConversation()
+                guard self.savedPayment(ref) != nil else { return }
+            }
             if let messageID {
                 try await self.readConversation()
                 guard let latest = self.conversation?.messages.first(where: { $0.id == messageID }),
@@ -351,6 +421,7 @@ final class ChatViewModel {
                 }
                 guard status.status == "processing" else {
                     self.clearPayment(ref)
+                    self.setUncertainPayment(nil)
                     return
                 }
             }
@@ -365,12 +436,26 @@ final class ChatViewModel {
                 case let .text(body):
                     reply = try await self.sendRequest(body)
                     self.pendingMessage = nil
+                    if self.input.trimmingCharacters(in: .whitespacesAndNewlines) == body.text {
+                        self.input = ""
+                    }
                 }
                 self.finishPayment(reply, ref: ref)
+                self.setUncertainPayment(nil)
                 self.notice = reply.text
+            } catch let APIError.staleDraft(current, text) {
+                self.clearPayment(ref)
+                self.setUncertainPayment(nil)
+                self.pendingMessage = nil
+                self.showConflict(current, previous: previous, text: text)
             } catch APIError.server(409, let text) {
                 self.clearPayment(ref)
+                self.setUncertainPayment(nil)
+                self.pendingMessage = nil
                 self.notice = text ?? "Черновик изменился. Проверьте актуальные реквизиты."
+            } catch let error as APIError where error.needsPaymentReconciliation {
+                self.setUncertainPayment(ref)
+                throw error
             }
             try await self.readConversation()
         }

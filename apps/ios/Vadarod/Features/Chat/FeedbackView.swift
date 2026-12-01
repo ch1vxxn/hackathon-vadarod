@@ -27,9 +27,14 @@ struct FeedbackView: View {
                     Button("Настройки", action: openSettings).tint(theme.accent)
                 }
             case .content, .empty:
-                if model.hasPendingMessage {
+                if model.hasPendingMessage && !model.awaitingPayment {
                     Button("Повторить отправку", action: model.retry).disabled(model.offline).tint(theme.accent)
                 }
+            }
+            if model.awaitingPayment {
+                Text("Ожидаем сверки статуса платежа").font(.subheadline)
+                Button("Сверить платёж", action: model.reconcilePayment)
+                    .disabled(model.offline || model.working).tint(theme.accent)
             }
             if let notice = model.notice {
                 Text(notice).font(.subheadline).foregroundStyle(theme.accent)

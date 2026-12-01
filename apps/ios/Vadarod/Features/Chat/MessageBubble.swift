@@ -6,6 +6,8 @@ struct MessageBubble: View {
     var retry: (() -> Void)?
     var choose: ((String) -> Void)?
     var choicesEnabled = true
+    var explainForecast: (() -> Void)?
+    var clarifyLegal: (() -> Void)?
     @Environment(\.theme) var theme
     private var isUser: Bool { message.role == "user" }
 
@@ -64,26 +66,49 @@ struct MessageBubble: View {
                 forecastDetails(forecast)
 
             case let .legal(answer):
+                Text(answer.statusTitle).font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.accent)
                 Text("Актуально на " + answer.asOf).font(.caption).foregroundStyle(theme.textSecondary)
                 ForEach(Array(answer.claims.enumerated()), id: \.offset) { _, claim in
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(claim.text).foregroundStyle(theme.text)
-                        ForEach(answer.citations.filter { claim.sourceIds.contains($0.id) }, id: \.id) { source in
-                            if let url = URL(string: source.url), ["https", "http"].contains(url.scheme) {
-                                Link(source.title + " · " + source.locator, destination: url)
-                                    .font(.footnote).foregroundStyle(theme.accent)
-                            }
-                            if !source.excerpt.isEmpty {
-                                Text(source.excerpt).font(.caption).foregroundStyle(theme.textSecondary)
-                            }
+                        let sources = answer.citations.filter { claim.sourceIds.contains($0.id) }
+                        if sources.isEmpty {
+                            Text(claim.text).foregroundStyle(theme.text)
+                        } else {
+                            DisclosureGroup {
+                                ForEach(sources, id: \.id) { source in
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(source.title + " · " + source.locator).font(.subheadline)
+                                        Text("Дата источника: " + source.asOf).font(.caption)
+                                        if !source.excerpt.isEmpty { Text(source.excerpt).font(.footnote) }
+                                        if let url = URL(string: source.url),
+                                           let scheme = url.scheme, ["https", "http"].contains(scheme),
+                                           url.host != nil {
+                                            Link("Открыть официальный источник", destination: url)
+                                                .font(.footnote).foregroundStyle(theme.accent)
+                                        }
+                                    }.padding(.vertical, 6)
+                                }
+                            } label: {
+                                Text(claim.text).foregroundStyle(theme.text)
+                            }.tint(theme.accent)
                         }
                     }
+                }
+                if answer.needsClarification, let clarifyLegal {
+                    Button("Уточнить вопрос", action: clarifyLegal).buttonStyle(SecondaryButton())
                 }
                 if let forecast = answer.forecast { forecastDetails(forecast) }
 
             case let .status(status):
                 if let documentId = status.documentId {
                     Text("Документ № \(documentId)").font(.subheadline).foregroundStyle(theme.textSecondary)
+                }
+
+                if let traceID = message.traceId {
+                    DisclosureGroup("Идентификатор запроса") {
+                        Text(traceID).font(.caption).textSelection(.enabled)
+                    }.tint(theme.accent)
                 }
 
             case let .explanation(explanation):
@@ -171,17 +196,31 @@ struct MessageBubble: View {
             if let expenses = forecast.unknownExpenses, !expenses.isEmpty {
                 field("Неучтённые расходы", expenses.joined(separator: "\n"))
             }
+            if let assumptions = forecast.assumptions, !assumptions.isEmpty {
+                field("Допущения", assumptions.joined(separator: "\n"))
+            }
             if let income = forecast.incomeScenario {
                 field("Остаток с поступлениями", income.remaining + " " + forecast.currency)
+                if let deficit = income.firstDeficit {
+                    field("Дефицит с поступлениями · " + deficit.date, deficit.amount + " " + forecast.currency)
+                }
+                ForEach(Array(income.items.enumerated()), id: \.offset) { _, item in
+                    field(item.date + " · " + (item.label ?? "Поступление"), item.amount + " " + forecast.currency)
+                }
+            }
+            if let explainForecast {
+                Button("Почему?", action: explainForecast)
+                    .buttonStyle(SecondaryButton())
+                    .accessibilityIdentifier("trace-" + (message.traceId ?? ""))
             }
         }
     }
 
     private func field(_ title: String, _ value: String) -> some View {
-        HStack {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(theme.textSecondary)
-            Spacer()
             Text(value).font(.subheadline).foregroundStyle(theme.text)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

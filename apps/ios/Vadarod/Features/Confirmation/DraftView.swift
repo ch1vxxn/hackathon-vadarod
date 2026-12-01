@@ -10,6 +10,15 @@ struct DraftView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 FeedbackView(model: model, openSettings: { settingsOpen = true })
+                if !model.draftChanges.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Изменения черновика").font(.headline)
+                        ForEach(model.draftChanges, id: \.self) { change in
+                            Text(change).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .foregroundStyle(theme.text).padding(16).glass()
+                }
                 if let draft = model.conversation?.activeDraft, draft.draftId == draftID {
                     VStack(spacing: 20) {
                         Label("Черновик платежа", systemImage: "doc.text")
@@ -69,6 +78,6 @@ struct DraftView: View {
                     .buttonStyle(SecondaryButton())
             }
         }
-        .disabled(!model.ready || model.working)
+        .disabled(!model.ready || model.working || model.awaitingPayment)
     }
 }

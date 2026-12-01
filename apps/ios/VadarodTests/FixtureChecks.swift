@@ -2,6 +2,11 @@ import Foundation
 
 @main
 struct FixtureChecks {
+    private static func requireDraft(_ draft: Draft?) throws -> Draft {
+        guard let draft else { throw CocoaError(.coderValueNotFound) }
+        return draft
+    }
+
     static func main() throws {
         let bytes = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
         let decoder = JSONDecoder()
@@ -17,7 +22,13 @@ struct FixtureChecks {
               case let .error(problem) = rows[6].payload else { preconditionFailure() }
         precondition(draft.amount == "1000.00" && draft.commission == nil)
         precondition(items.first?.amount == "840.50" && forecast.remaining == "23050.00")
-        precondition(problem.currentDraft?.version == 2)
+        let revised = try requireDraft(problem.currentDraft)
+        precondition(revised.version == 2)
+        let changes = revised.changes(from: draft)
+        precondition(changes.contains("Версия: 1 → 2"))
+        precondition(changes.contains("Сумма: " + draft.amount + " " + draft.currency
+                                      + " → " + revised.amount + " " + revised.currency))
+        precondition(revised.changes(from: revised).isEmpty)
         let extended = try decoder.decode(Forecast.self, from: Data("""
         {
           "asOf":"2026-12-01","until":"2026-12-02","currency":"BYN",

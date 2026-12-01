@@ -56,11 +56,12 @@ final class CheckpointTests: XCTestCase {
         XCTAssertTrue(element(containing: peer.recipientAccount, in: app).exists)
         XCTAssertTrue(app.buttons["Подтвердить"].exists)
         XCTAssertTrue(app.buttons["Отмена"].exists)
-        XCUIDevice.shared.press(.home)
         let updated = try await Self.webDraft(token: token)
-        app.activate()
         XCTAssertEqual(updated.draftId, peer.draftId)
         XCTAssertGreaterThan(updated.version, peer.version)
+        app.buttons["Подтвердить"].tap()
+        XCTAssertTrue(app.staticTexts["Изменения черновика"].waitForExistence(timeout: 8))
+        XCTAssertTrue(element(containing: "Сумма: " + peer.amount, in: app).exists)
         XCTAssertTrue(element(containing: "Версия, " + String(updated.version), in: app).waitForExistence(timeout: 8))
         XCTAssertTrue(element(containing: updated.amount + " " + updated.currency, in: app).exists)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
@@ -69,6 +70,12 @@ final class CheckpointTests: XCTestCase {
         add(screenshot)
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertEqual(composer.value as? String, "keep")
+        open.tap()
+        app.buttons["Подтвердить"].tap()
+        XCTAssertTrue(app.staticTexts["Черновик закрыт"].waitForExistence(timeout: 8))
+        let statuses = try await Self.fixtureStatuses(token: token)
+        XCTAssertEqual(statuses.filter { $0.draftId == updated.draftId }.count, 1)
+        XCTAssertNotNil(statuses.first { $0.draftId == updated.draftId }?.documentId)
     }
 
     private struct LiveSettings {
@@ -113,7 +120,7 @@ final class CheckpointTests: XCTestCase {
     }
 
     @MainActor
-    func testLiveSharedHistoryAndTrace() async throws {
+    func testLiveSharedHistory() async throws {
         let settings = try LiveSettings()
         let app = launchLive(settings)
         XCTAssertFalse(element(containing: "Симуляция", in: app).exists)
@@ -122,10 +129,9 @@ final class CheckpointTests: XCTestCase {
         let webText = ProcessInfo.processInfo.environment["B2_WEB_TEXT"] ?? "Тест с Web"
         let webIndex = try XCTUnwrap(messages.lastIndex { $0.role == "user" && $0.text == webText })
         let webReply = try XCTUnwrap(messages.dropFirst(webIndex + 1).first)
-        let webButton = app.buttons["trace-" + webReply.traceId]
-        XCTAssertTrue(webButton.waitForExistence(timeout: 8))
-        reveal(webButton, in: app)
-        XCTAssertTrue(element(containing: webText, in: app).exists)
+        let webResponse = element(containing: webReply.text, in: app)
+        reveal(webResponse, in: app)
+        XCTAssertTrue(webResponse.waitForExistence(timeout: 8))
         capture("01-web-history", app)
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
         composer.tap()
@@ -136,25 +142,20 @@ final class CheckpointTests: XCTestCase {
         let updated = try await Self.history(settings)
         let sent = try XCTUnwrap(updated.lastIndex { $0.role == "user" && $0.text == "Тест с iPhone" })
         let reply = try XCTUnwrap(updated.dropFirst(sent + 1).first)
-        let button = app.buttons["trace-" + reply.traceId]
-        XCTAssertTrue(button.waitForExistence(timeout: 8))
-        reveal(button, in: app)
+        let response = element(containing: reply.text, in: app)
+        XCTAssertTrue(response.waitForExistence(timeout: 8))
         capture("02-ios-response", app)
-        button.tap()
-        XCTAssertTrue(app.navigationBars["Трассировка"].waitForExistence(timeout: 5))
-        XCTAssertTrue(element(containing: reply.traceId, in: app).exists)
-        capture("03-trace-sheet", app)
         app.terminate()
         app.launch()
         app.buttons["openComposer"].tap()
-        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        XCTAssertTrue(response.waitForExistence(timeout: 10))
         XCTAssertTrue(ownText.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["openDraft"].exists)
         XCTAssertFalse(app.buttons["Подтвердить"].exists)
     }
 
     private struct HistoryMessage: Decodable {
-        let role, text, traceId: String
+        let role, text: String
     }
 
     private static func history(_ settings: LiveSettings) async throws -> [HistoryMessage] {
@@ -189,6 +190,23 @@ final class CheckpointTests: XCTestCase {
     private struct PeerDraft: Decodable {
         let draftId, amount, currency, recipientAccount: String
         let version: Int
+    }
+
+    private struct FixtureStatus: Decodable {
+        let draftId: String?
+        let documentId: Int?
+    }
+
+    private static func fixtureStatuses(token: String) async throws -> [FixtureStatus] {
+        struct Row: Decodable { let kind: String; let data: FixtureStatus? }
+        struct History: Decodable { let messages: [Row] }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:8765/bubi/v1/conversations/fixture-dialog"))
+        var request = URLRequest(url: url)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(History.self, from: data).messages
+            .filter { $0.kind == "payment_status" }.compactMap { $0.data }
     }
 
     private static func webDraft(token: String) async throws -> PeerDraft {

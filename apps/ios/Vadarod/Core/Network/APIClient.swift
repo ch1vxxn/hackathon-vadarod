@@ -3,12 +3,22 @@ import Foundation
 enum APIError: Error {
     case settings, operationInProgress, decoding, network, offline, timeout, insecureConnection, unauthorized, notFound, server(Int, String?)
 
+    case staleDraft(Draft, String?)
+
+    var needsPaymentReconciliation: Bool {
+        switch self {
+        case .network, .offline, .timeout, .decoding, .server(500...599, _): true
+        default: false
+        }
+    }
+
     var notice: String {
         switch self {
         case .settings: "Проверьте адрес демо-сервера и токен в настройках."
         case .operationInProgress: "Дождитесь завершения отправки или операции с черновиком и повторите подключение."
         case .unauthorized: "Демо-сессия истекла. Обновите токен в настройках."
         case .notFound: "Диалог или черновик недоступен. Проверьте сессию и ID."
+        case let .staleDraft(_, text): text ?? "Черновик изменился. Проверьте актуальные реквизиты."
         case .decoding: "Сервер вернул ответ, который не удалось прочитать."
         case .network: "Связь прервалась. Проверьте подключение и повторите."
         case .offline: "Нет сети. Проверьте подключение."
@@ -105,6 +115,11 @@ struct APIClient: Sendable {
         case 401: throw APIError.unauthorized
         case 403, 404: throw APIError.notFound
         default:
+            if http.statusCode == 409,
+               let message = try? JSONDecoder().decode(Message.self, from: bytes),
+               case let .error(problem) = message.payload, let current = problem.currentDraft {
+                throw APIError.staleDraft(current, message.text)
+            }
             struct ErrorText: Decodable { let text: String }
             let message = try? JSONDecoder().decode(ErrorText.self, from: bytes)
             throw APIError.server(http.statusCode, message?.text)

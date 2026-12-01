@@ -6,6 +6,9 @@ struct ChatView: View {
     let openSettings: () -> Void
     let openDraft: (String) -> Void
     @FocusState private var composing: Bool
+    @State private var forecastTrace: ForecastTrace?
+
+    private struct ForecastTrace: Identifiable { let id: String }
     @Environment(\.theme) var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -25,7 +28,9 @@ struct ChatView: View {
                                 message: message,
                                 retry: retryAction(for: message),
                                 choose: choiceAction(for: message),
-                                choicesEnabled: !model.working
+                                choicesEnabled: !model.working,
+                                explainForecast: forecastExplanation(for: message),
+                                clarifyLegal: { composing = true }
                             )
                                 .transition(reduceMotion ? .opacity : .offset(y: 8).combined(with: .opacity))
                         }
@@ -63,7 +68,23 @@ struct ChatView: View {
                 }
             }
         }
+        .sheet(item: $forecastTrace) { trace in
+            TraceSheet(traceID: trace.id, api: APIClient(settings: model.settings))
+        }
         .task { if openChat == nil { composing = true } }
+    }
+
+    private func forecastExplanation(for message: Message) -> (() -> Void)? {
+        guard message.allowedActions.contains("explain"), let traceID = message.traceId else { return nil }
+        switch message.payload {
+        case .forecast:
+            break
+        case let .legal(answer) where answer.forecast != nil:
+            break
+        default:
+            return nil
+        }
+        return { composing = false; forecastTrace = ForecastTrace(id: traceID) }
     }
 
     private func choiceAction(for message: Message) -> ((String) -> Void)? {
@@ -155,7 +176,7 @@ struct ChatView: View {
                 .foregroundStyle(theme.textInverse)
                 .background(Circle().fill(theme.accent))
                 .buttonStyle(PressFeedbackStyle())
-                .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!model.ready && model.state != .setup))
+                .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!model.ready && model.state != .setup) || model.awaitingPayment)
         }
         .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
         .liquidGlass(radius: 24, tint: theme.glass, fallback: theme.surface, border: theme.glassBorder)
