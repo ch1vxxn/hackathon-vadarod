@@ -1,0 +1,65 @@
+# === AI Agents & Local Instructions ===
+# (Удалите AGENTS.md и .agents/ из игнора, если захотите шарить правила с командой)
+.agents/
+.claude/
+.codex/
+AGENTS.md
+CLAUDE.md
+
+# === Environments & Secrets ===
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# === Python Virtual Environments ===
+.venv/
+venv/
+env/
+ENV/
+
+# === Python Bytecode & Caches ===
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# === Linters, Type Checkers & Tests ===
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+.hypothesis/
+
+# === Packaging & Build ===
+build/
+dist/
+*.egg-info/
+.eggs/
+wheels/
+
+# === Local Databases, Dumps & Logs (FinTech Safety) ===
+*.db
+*.sqlite
+*.sqlite3
+*.sql
+*.dump
+*.csv
+*.xlsx
+logs/
+*.log
+
+# === IDEs & OS ===
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
