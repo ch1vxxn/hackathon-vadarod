@@ -1,0 +1,135 @@
+import argparse
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Literal
+
+import jwt
+from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.core import get_settings
+from app.models import Account, Client, ClientCounterparty, Counterparty, Document
+from app.schemas import BankFixture
+
+FIXTURE_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "bank.json"
+FIXTURE_LOCK = 354318
+
+
+def read_fixture() -> BankFixture:
+    return BankFixture.model_validate_json(FIXTURE_PATH.read_bytes())
+
+
+async def load_fixture(mode: Literal["seed", "reset"], fixture: BankFixture) -> None:
+    engine = create_async_engine(get_settings().database_url, hide_parameters=True)
+    try:
+        async with async_sessionmaker(engine).begin() as session:
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"),
+                {
+                    "key": FIXTURE_LOCK,
+                },
+            )
+            if mode == "seed" and await session.scalar(select(Client.id).limit(1)):
+                return
+            if mode == "reset":
+                for table in (
+                    Document,
+                    ClientCounterparty,
+                    Account,
+                    Counterparty,
+                    Client,
+                ):
+                    await session.execute(delete(table))
+
+            session.add_all(
+                Client(id=client.id, profile=client.model_dump())
+                for client in fixture.clients
+            )
+            session.add_all(
+                Counterparty(
+                    id=item.counterparty_id,
+                    account=item.account,
+                    name=item.name,
+                    unp=item.unp,
+                    profile=item.model_dump(),
+                )
+                for item in fixture.counterparties
+            )
+            await session.flush()
+
+            balances = {
+                (row.client_id, row.iban): row.balance for row in fixture.balances
+            }
+            accounts = {
+                (client.id, iban)
+                for client in fixture.clients
+                for iban in client.accounts
+            }
+            session.add_all(
+                Account(
+                    client_id=client_id,
+                    iban=iban,
+                    currency_code="933",
+                    balance=balances.get((client_id, iban)),
+                )
+                for client_id, iban in sorted(accounts | balances.keys())
+            )
+            session.add_all(
+                ClientCounterparty(
+                    client_id=link.client_id, counterparty_id=link.counterparty_id
+                )
+                for link in fixture.links
+            )
+            for row in fixture.documents:
+                doc = row.document
+                requisites = doc.requisites()
+                session.add(
+                    Document(
+                        id=doc.id,
+                        client_id=row.client_id,
+                        doc_type=doc.docType,
+                        status_id=doc.status.id,
+                        is_favorite=doc.isFavorite,
+                        doc_date=requisites.doc_date,
+                        executed_at=requisites.executed_at,
+                        amount=requisites.amount,
+                        payload=doc.model_dump(),
+                    )
+                )
+    finally:
+        await engine.dispose()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Управление локальными демоданными BUBI"
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("seed")
+    commands.add_parser("reset")
+    token = commands.add_parser("token")
+    token.add_argument("client_id", type=int)
+    args = parser.parse_args()
+    if args.command == "token":
+        settings = get_settings()
+        if not 0 < args.client_id <= 2**63 - 1:
+            parser.error("Укажите положительный ID клиента в диапазоне int64.")
+        if len(settings.bank_jwt_secret.get_secret_value().encode()) < 32:
+            parser.error("BANK_JWT_SECRET должен содержать не менее 32 байт.")
+        print(
+            jwt.encode(
+                {
+                    "sub": str(args.client_id),
+                    "exp": datetime.now(UTC) + timedelta(hours=12),
+                },
+                settings.bank_jwt_secret.get_secret_value(),
+                algorithm="HS256",
+            )
+        )
+    else:
+        asyncio.run(load_fixture(args.command, read_fixture()))
+
+
+if __name__ == "__main__":
+    main()
