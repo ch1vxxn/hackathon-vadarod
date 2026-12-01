@@ -18,6 +18,7 @@ const props = defineProps<{
   busy: boolean
   canChoose?: boolean
   sentAt?: string
+  explanation?: Message<'explanation'> | null
 }>()
 const emit = defineEmits<{
   decision: [Draft, 'confirm' | 'cancel']
@@ -25,6 +26,24 @@ const emit = defineEmits<{
   retry: []
   edit: [string]
 }>()
+const m = computed(() => {
+  const message = props.m
+  if (message.kind !== 'legal_answer') return message
+  const ids = new Set(message.data.citations.map((source) => source.id))
+  const claims = message.data.claims.filter(
+    (claim) => claim.sourceIds.length > 0 && claim.sourceIds.every((id) => ids.has(id)),
+  )
+  if (
+    claims.length === message.data.claims.length &&
+    (claims.length > 0 || message.data.status !== 'supported')
+  )
+    return message
+  return {
+    ...message,
+    text: 'Для части выводов недостаточно подтверждённых источников.',
+    data: { ...message.data, claims },
+  }
+})
 const ratingKey = computed(() => scope + 'rating:' + props.m.messageId)
 type Rating = 'up' | 'down'
 const savedRating = localStorage.getItem(ratingKey.value)
@@ -41,7 +60,7 @@ let clipboardTimer: ReturnType<typeof setTimeout> | undefined
 async function copyMessage() {
   clearTimeout(clipboardTimer)
   try {
-    await navigator.clipboard.writeText(props.m.text)
+    await navigator.clipboard.writeText(m.value.text)
     clipboard.value = 'copied'
   } catch {
     clipboard.value = 'failed'
@@ -53,7 +72,11 @@ const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-dig
 const root = ref<HTMLElement>()
 useEntrance(root)
 const active = computed(() =>
-  props.m.kind === 'draft' && props.active?.draftId === props.m.data.draftId ? props.active : null,
+  props.m.kind === 'draft' &&
+  props.active?.draftId === props.m.data.draftId &&
+  props.active.version === props.m.data.version
+    ? props.active
+    : null,
 )
 </script>
 <template>
@@ -98,6 +121,7 @@ const active = computed(() =>
       ><button
         v-if="m.actions.includes('explain')"
         :disabled="busy"
+        :aria-expanded="Boolean(explanation)"
         @click="emit('explain', m.traceId)"
       >
         Почему?</button
@@ -105,6 +129,10 @@ const active = computed(() =>
         Повторить запрос
       </button>
     </div>
+    <template v-if="explanation">
+      <p>{{ explanation.text }}</p>
+      <ExplanationCard :data="explanation.data" :trace="explanation.traceId" />
+    </template>
     <footer class="message-meta">
       <time v-if="m.role === 'user' && sentAt" :datetime="sentAt">{{
         clock.format(new Date(sentAt))

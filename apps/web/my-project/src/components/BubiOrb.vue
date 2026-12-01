@@ -10,25 +10,68 @@ const props = withDefaults(
 )
 const root = ref<HTMLElement>()
 let media: gsap.MatchMedia | undefined
-function animate() {
-  media?.revert()
+let expression: gsap.core.Timeline | undefined
+let activeEyes: HTMLElement | undefined
+function express() {
+  const eyes = activeEyes
+  const left = eyes?.querySelector('i')
+  if (!eyes || !left) return
+  expression?.kill()
+  const state = props.state
+  expression = gsap.timeline({ defaults: { duration: 0.32, ease: 'sine.inOut' } })
+  expression.to(
+    left,
+    {
+      scaleY: state === 'listening' ? 1.32 : 1,
+      scaleX: state === 'listening' ? 1.1 : 1,
+    },
+    0,
+  )
+  expression.to(
+    eyes,
+    {
+      xPercent: state === 'thinking' ? 6 : 0,
+      yPercent: state === 'thinking' ? -16 : 0,
+      rotation: state === 'error' ? 7 : 0,
+      scaleY: state === 'error' ? 0.7 : 1,
+    },
+    0,
+  )
+  if (state === 'thinking')
+    expression.to(eyes, {
+      xPercent: -4,
+      yPercent: -10,
+      duration: 1.35,
+      repeat: -1,
+      yoyo: true,
+    })
+  if (state === 'speaking')
+    expression.to(eyes, { scaleY: 0.84, duration: 0.24, repeat: -1, yoyo: true })
+  if (state === 'greeting' || state === 'success' || state === 'idle') {
+    const blink = gsap
+      .timeline({ repeat: state === 'idle' ? -1 : 0, repeatDelay: 4.8 })
+      .to(eyes, { scaleY: 0.1, duration: 0.085 })
+      .to(eyes, { scaleY: 1, duration: 0.11 })
+    expression.add(blink, state === 'idle' ? 3.4 : 0.16)
+  }
+}
+onMounted(() => {
   if (props.still) return
   media = gsap.matchMedia(root.value)
   media.add('(prefers-reduced-motion: no-preference)', () => {
-    const s = props.state
+    const eyes = root.value?.querySelector<HTMLElement>('.eyes')
+    if (!eyes) return
+    activeEyes = eyes
     gsap.to('.sphere', { y: -6, duration: 2.6, repeat: -1, yoyo: true, ease: 'sine.inOut' })
-    if (s === 'listening')
-      gsap.to('.eyes i:first-child', { scaleY: 1.34, scaleX: 1.12, duration: 0.32 })
-    if (s === 'thinking')
-      gsap.to('.eyes', { yPercent: -22, xPercent: 7, duration: 1.1, yoyo: true, repeat: -1 })
-    if (s === 'speaking') gsap.to('.eyes', { scaleY: 0.8, duration: 0.25, yoyo: true, repeat: -1 })
-    if (s === 'greeting' || s === 'success')
-      gsap.from('.eyes', { rotation: -10, scaleY: 0.4, duration: 0.6, ease: 'back.out' })
-    if (s === 'error') gsap.to('.eyes', { rotation: 8, scaleY: 0.65, duration: 0.3 })
+    express()
+    return () => {
+      expression?.kill()
+      activeEyes = undefined
+      gsap.set([eyes, ...eyes.children], { clearProps: 'transform' })
+    }
   })
-}
-onMounted(animate)
-watch(() => props.state, animate)
+})
+watch(() => props.state, express)
 onBeforeUnmount(() => media?.revert())
 </script>
 <template>
@@ -66,10 +109,17 @@ onBeforeUnmount(() => media?.revert())
   inset: 0;
   border-radius: 50%;
   background:
-    radial-gradient(ellipse at 29% 14%, #e9ffed 0%, #acffcb 2%, transparent 10%),
+    radial-gradient(ellipse at 29% 14%, var(--orb-highlight) 0%, #acffcb 2%, transparent 10%),
     radial-gradient(ellipse at 70% 83%, #77ffa7a6, transparent 16%),
-    radial-gradient(ellipse at 43% 63%, #00422e 2%, #006b43 35%, transparent 65%),
-    radial-gradient(circle at 35% 22%, #6bf293, #10b76d 48%, #007d4e 72%, #20ce82 86%, #abffd5);
+    radial-gradient(ellipse at 43% 63%, var(--orb-core) 2%, #006b43 35%, transparent 65%),
+    radial-gradient(
+      circle at 35% 22%,
+      var(--orb-light),
+      #10b76d 48%,
+      #007d4e 72%,
+      #20ce82 86%,
+      #abffd5
+    );
   box-shadow:
     inset -4px -4px 10px #c2ffd880,
     inset 4px 4px 10px #bfffd770;

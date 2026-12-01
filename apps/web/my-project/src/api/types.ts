@@ -12,8 +12,8 @@ export interface Draft {
   recipientUnp?: string
   recipientBic?: string
   sourceDocumentId?: number
-  availableBalance?: string
   status?: string
+  availableBalance?: string
 }
 export type DraftRef = Pick<Draft, 'draftId' | 'version'>
 export interface SearchItem {
@@ -70,14 +70,14 @@ interface Payloads {
     unknownExpenses?: string[]
     incomeScenario?: IncomeScenario | null
   }
-  payment_status: { draftId: string; version?: number; documentId?: number | null; status: string }
+  payment_status: { draftId: string; documentId?: number | null; version?: number; status: string }
   explanation: { steps: string[]; sources: string[]; assumptions: string[] }
   error: { code: string; currentDraft?: Draft }
   legal_answer: {
+    forecast?: Payloads['forecast']
     status: string
     asOf: string
     claims: { text: string; sourceIds: string[] }[]
-    forecast?: Payloads['forecast']
     citations: {
       id: string
       url: string
@@ -116,13 +116,13 @@ export interface Adapter {
     inputMode: InputMode,
     draftRef?: DraftRef,
   ): Promise<Message>
-  decide?(
+  decide(
     id: string,
     actionId: string,
     version: number,
     decision: 'confirm' | 'cancel',
   ): Promise<Message>
-  explain?(traceId: string): Promise<Message>
+  explain(traceId: string): Promise<Message<'explanation'>>
 }
 export class ApiError extends Error {
   constructor(

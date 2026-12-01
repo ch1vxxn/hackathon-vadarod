@@ -34,6 +34,8 @@ const chat = useChat(),
   hint = ref('')
 const origin = ref<DOMRect>()
 const pendingVoice = shallowRef<PendingCapture>()
+const voiceMode = ref<InstanceType<typeof VoiceMode>>()
+let closingVoice = false
 let departure: DOMRect | undefined
 let returnMotion: gsap.MatchMedia | undefined
 async function openVoice() {
@@ -56,7 +58,13 @@ async function openVoice() {
   }
 }
 function closeVoice(draft?: string) {
-  if (draft?.trim()) chat.input = draft
+  if (closingVoice) return
+  closingVoice = true
+  voiceMode.value?.stop()
+  if (draft?.trim()) {
+    const previous = chat.input.trimEnd()
+    chat.setComposer(previous.trim() ? previous + '\n' + draft : draft, 'voice')
+  }
   if (window.history.state?.fromTextChat) {
     router.back()
     return
@@ -67,11 +75,14 @@ function closeVoice(draft?: string) {
 }
 onBeforeRouteUpdate((to, from) => {
   if (from.query.voice === '1' && to.query.voice !== '1') {
+    voiceMode.value?.stop()
     departure = root.value?.querySelector('.voice-traveler')?.getBoundingClientRect()
   }
 })
 watch(voice, async (active) => {
   if (active) return
+  closingVoice = false
+  pendingVoice.value?.close()
   pendingVoice.value = undefined
   await nextTick()
   input.value?.focus({ preventScroll: true })
@@ -147,13 +158,8 @@ const suggestions = [
   { label: 'Правовая справка', icon: Scale, text: 'Когда подавать декларацию?' },
 ]
 const empty = computed(() => !chat.messages.length && !chat.conversation?.activeDraft)
-const activeIndex = computed(() =>
-  chat.messages.findLastIndex(
-    (m) => m.kind === 'draft' && m.data.draftId === chat.conversation?.activeDraft?.draftId,
-  ),
-)
 watch(
-  () => [chat.messages.length, chat.busy, chat.explanation],
+  () => chat.messages.length,
   async () => {
     await nextTick()
     list.value?.scrollTo({ top: list.value.scrollHeight })
@@ -175,8 +181,10 @@ const lastState = computed(() => {
     return 'success'
   return 'idle'
 })
-function fill(text: string) {
-  chat.input = text
+function fill(text: string, messageId?: string) {
+  if (chat.busy) return
+  if (messageId && chat.voiceMessages[messageId] !== false) chat.setComposer(text, 'voice')
+  else chat.input = text
   input.value?.focus()
 }
 function selected(e: Event) {
@@ -187,28 +195,29 @@ function selected(e: Event) {
     ? 'Документ выбран локально. В TL1 пока доступна отправка только текста.'
     : ''
 }
-async function send(mode?: 'voice') {
+const composerRevision = ref(0)
+async function send() {
+  if (chat.busy || !chat.input.trim()) return
   if (file.value) {
     hint.value = 'Уберите вложение, чтобы отправить текст.'
     return
   }
   chat.explanation = null
-  await chat.send(mode)
-}
-async function spoken(text: string) {
-  chat.input = text
-  await send('voice')
-  if (chat.error) throw new Error(chat.error)
-  return chat.messages.at(-1)?.text || ''
+  await chat.send()
+  if (!chat.error && !chat.input) {
+    composerRevision.value++
+    await nextTick()
+    input.value?.focus({ preventScroll: true })
+  }
 }
 function retry(i: number) {
-  const reply = chat.messages[i]
-  if (reply?.kind === 'payment_status') {
-    void chat.retryDecision(reply)
+  const message = chat.messages[i]
+  if (message?.kind === 'payment_status') {
+    void chat.retryDecision(message)
     return
   }
   const previous = chat.messages.slice(0, i).findLast((m) => m.role === 'user')
-  if (previous) fill(previous.text)
+  if (previous) fill(previous.text, previous.messageId)
 }
 function removeAttachment() {
   file.value = undefined
@@ -219,7 +228,7 @@ function removeAttachment() {
   <main ref="root" class="chat-page">
     <VoiceMode
       v-if="voice"
-      :submit="spoken"
+      ref="voiceMode"
       :origin="origin"
       :pending="pendingVoice"
       @close="closeVoice"
@@ -250,23 +259,22 @@ function removeAttachment() {
           :key="m.messageId"
           :m="m"
           :sent-at="chat.sentTimes[m.messageId]"
-          :active="i === activeIndex ? chat.conversation?.activeDraft : null"
+          :active="
+            m.messageId === chat.activeDraftMessage?.messageId
+              ? chat.conversation?.activeDraft
+              : null
+          "
           :busy="chat.busy"
           :can-choose="i === chat.messages.length - 1"
+          :explanation="chat.explanation?.messageId === m.messageId ? chat.explanation.reply : null"
           @decision="chat.decide"
-          @explain="chat.explain"
+          @explain="chat.explain(m)"
           @retry="retry(i)"
-          @edit="fill"
+          @edit="fill($event, m.role === 'user' ? m.messageId : undefined)"
         />
         <DraftCard
-          v-if="activeIndex < 0 && chat.conversation?.activeDraft"
+          v-if="!chat.activeDraftMessage && chat.conversation?.activeDraft"
           :data="chat.conversation.activeDraft"
-        />
-        <ResponseCard
-          v-if="chat.explanation"
-          :key="chat.explanation.messageId"
-          :m="chat.explanation"
-          :busy="chat.busy"
         />
       </div>
       <div class="composer-wrap">
@@ -285,12 +293,18 @@ function removeAttachment() {
           </button>
         </div>
         <p v-if="hint" class="feedback">{{ hint }}</p>
+        <p v-if="chat.inputMode === 'voice'" id="voice-draft-hint" class="feedback">
+          Проверьте расшифровку перед отправкой. Для подтверждения платежа используйте кнопку в
+          черновике.
+        </p>
         <form class="composer" @submit.prevent="send()">
           <textarea
+            :key="chat.current + ':' + composerRevision"
             ref="input"
             v-model="chat.input"
             rows="1"
             aria-label="Сообщение Буби"
+            :aria-describedby="chat.inputMode === 'voice' ? 'voice-draft-hint' : undefined"
             placeholder="Спросите Буби…"
             :disabled="chat.busy"
             @keydown.enter.exact="

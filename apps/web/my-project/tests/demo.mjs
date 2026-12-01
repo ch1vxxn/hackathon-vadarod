@@ -1,6 +1,6 @@
 // Run against the built frontend with Playwright and a local Chromium browser.
-const { chromium } = require('playwright')
-const assert = require('node:assert/strict')
+import { chromium } from 'playwright'
+import assert from 'node:assert/strict'
 ;(async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true })
   try {
@@ -32,6 +32,13 @@ const assert = require('node:assert/strict')
       const c = JSON.parse(localStorage[k])
       c.activeDraft.version++
       c.activeDraft.amount = '1100.00'
+      const previous = c.messages.findLast((m) => m.kind === 'draft')
+      c.messages.push({
+        ...previous,
+        messageId: crypto.randomUUID(),
+        data: c.activeDraft,
+        actions: ['confirm'],
+      })
       localStorage[k] = JSON.stringify(c)
     })
     await btn('Подтвердить').click()
@@ -81,7 +88,8 @@ const assert = require('node:assert/strict')
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     }
     await page.evaluate(() => {
-      navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Denied', 'NotAllowedError'))
+      navigator.mediaDevices.getUserMedia = () =>
+        Promise.reject(new DOMException('Denied', 'NotAllowedError'))
     })
     await btn('Голосовой режим').click()
     await page.getByRole('heading', { name: 'Голосовой ввод недоступен' }).waitFor()

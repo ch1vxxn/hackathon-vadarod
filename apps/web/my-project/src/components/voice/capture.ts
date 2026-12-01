@@ -15,8 +15,12 @@ export function requestVoiceCapture() {
   let stream: MediaStream | undefined
   let cancelled = false
   function close() {
+    if (cancelled) return
     cancelled = true
-    stream?.getTracks().forEach((track) => track.stop())
+    stream?.getTracks().forEach((track) => {
+      track.onended = null
+      track.stop()
+    })
     if (context && context.state !== 'closed') void context.close().catch(() => {})
   }
   const ready = (async () => {

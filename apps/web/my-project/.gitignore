@@ -8,6 +8,7 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+/public/speech-models/
 .DS_Store
 dist
 dist-ssr
