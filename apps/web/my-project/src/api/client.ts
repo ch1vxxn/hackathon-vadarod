@@ -1,14 +1,13 @@
 import { ApiError, type Adapter, type Conversation, type Message } from './types'
 
-export const baseURL = (
-  import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/bubi/v1'
-).replace(/\/+$/, '')
+export const baseURL = (import.meta.env.VITE_API_BASE_URL || '/bubi/v1').replace(/\/+$/, '')
 export const demo = import.meta.env.VITE_BUBI_MODE === 'demo'
-export const scope = 'bubi:' + (demo ? 'fixtures-v1' : baseURL) + ':'
+const storageURL = baseURL === '/bubi/v1' ? 'http://localhost:8000/bubi/v1' : baseURL
+export const scope = 'bubi:' + (demo ? 'fixtures-v1' : storageURL) + ':'
 
 const errors: Record<number, string> = {
   400: 'Сервер не смог принять запрос. Проверьте сообщение и повторите.',
-  401: 'Укажите действующий токен демо-сессии в настройках.',
+  401: 'Демо-сессия недоступна. Проверьте подключение сервера Буби.',
   403: 'У этой сессии нет доступа к диалогу.',
   404: 'Диалог недоступен. Проверьте его ID или начните новый.',
   409: 'Параметры запроса изменились. Повторите отправку сообщения.',
@@ -39,7 +38,6 @@ function invalidResponse(): never {
 }
 
 async function request(path: string, body?: unknown): Promise<unknown> {
-  const token = sessionStorage.getItem(scope + 'token')
   let res: Response
   let data: unknown
   try {
@@ -48,7 +46,6 @@ async function request(path: string, body?: unknown): Promise<unknown> {
       headers: {
         Accept: 'application/json',
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-        ...(token ? { Authorization: 'Bearer ' + token } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(12000),
@@ -68,12 +65,13 @@ async function request(path: string, body?: unknown): Promise<unknown> {
     )
   }
   if (!res.ok) {
-    const traceId = isB2Message(data) && data.kind === 'error' ? data.traceId : undefined
+    const error = isB2Message(data) && data.kind === 'error' ? data : undefined
     throw new ApiError(
       res.status,
       errors[res.status] ?? 'Сервис временно недоступен. Повторите запрос.',
       undefined,
-      traceId,
+      error?.traceId,
+      error?.data.code,
     )
   }
   return data

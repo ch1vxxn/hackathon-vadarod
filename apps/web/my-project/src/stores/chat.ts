@@ -10,7 +10,7 @@ import {
   type Message,
 } from '../api/types'
 type Entry = { id: string; title: string }
-type Attempt = { id: string; text: string; inputMode?: InputMode }
+type Attempt = { id: string; text: string; inputMode?: InputMode; sentAt?: string }
 function cached<T>(key: string, fallback: T): T {
   try {
     return JSON.parse(localStorage.getItem(scope + key) || 'null') ?? fallback
@@ -26,6 +26,7 @@ export const useChat = defineStore('chat', () => {
     error = ref(''),
     input = ref(cached<string>('input:' + current.value, ''))
   const messages = computed(() => conversation.value?.messages ?? [])
+  const sentTimes = ref(cached<Record<string, string>>('sentTimes', {}))
   const errorTraceId = ref('')
   watch(
     input,
@@ -38,6 +39,20 @@ export const useChat = defineStore('chat', () => {
     input.value = cached('input:' + id, '')
     conversation.value = null
     error.value = ''
+  }
+  function forgetUnavailable(id: string) {
+    history.value = history.value.filter((entry) => entry.id !== id)
+    localStorage.setItem(scope + 'history', JSON.stringify(history.value))
+    if (current.value === id) {
+      const draft = input.value
+      select('')
+      if (draft) input.value = draft
+    }
+  }
+  function isUnavailable(error: unknown) {
+    return (
+      error instanceof ApiError && error.status === 404 && error.code === 'CONVERSATION_NOT_FOUND'
+    )
   }
   async function run(job: () => Promise<void>) {
     if (busy.value) return
@@ -59,9 +74,17 @@ export const useChat = defineStore('chat', () => {
   async function reload() {
     if (current.value) conversation.value = await (await client()).read(current.value)
   }
-  async function open(id: string) {
+  async function open(id: string, restoring = false) {
     await run(async () => {
-      const data = await (await client()).read(id)
+      let data: Conversation
+      try {
+        data = await (await client()).read(id)
+      } catch (error) {
+        if (!isUnavailable(error)) throw error
+        forgetUnavailable(id)
+        if (!restoring) throw error
+        return
+      }
       select(id)
       conversation.value = data
       explanation.value = null
@@ -84,30 +107,50 @@ export const useChat = defineStore('chat', () => {
     if (!text) return
     await run(async () => {
       const api = await client()
-      if (!current.value) {
-        const { conversationId } = await api.create()
-        localStorage.removeItem(scope + 'input:')
-        select(conversationId)
-        input.value = text
-        remember(conversationId, text)
+      for (let attemptNumber = 0; attemptNumber < 2; attemptNumber++) {
+        const existing = current.value
+        if (!existing) {
+          const { conversationId } = await api.create()
+          localStorage.removeItem(scope + 'input:')
+          select(conversationId)
+          input.value = text
+          remember(conversationId, text)
+        }
+        const key = 'pending:' + current.value
+        const previous = cached<Attempt | null>(key, null)
+        const inputMode =
+          mode ?? (previous?.text === text ? previous.inputMode : undefined) ?? 'text'
+        const attempt =
+          previous?.text === text && (previous.inputMode ?? 'text') === inputMode
+            ? previous
+            : { text, id: uid(), inputMode, sentAt: new Date().toISOString() }
+        localStorage.setItem(scope + key, JSON.stringify(attempt))
+        let reply: Message
+        try {
+          reply = await api.send(current.value, attempt.id, text, inputMode)
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 409)
+            localStorage.removeItem(scope + key)
+          if (existing && attemptNumber === 0 && isUnavailable(error)) {
+            forgetUnavailable(existing)
+            continue
+          }
+          throw error
+        }
+        await reload()
+        const userMessage = messages.value.find(
+          (message) =>
+            message.role === 'user' &&
+            (message.traceId === reply.traceId || message.messageId === attempt.id),
+        )
+        if (userMessage && attempt.sentAt) {
+          sentTimes.value[userMessage.messageId] = attempt.sentAt
+          localStorage.setItem(scope + 'sentTimes', JSON.stringify(sentTimes.value))
+        }
+        localStorage.removeItem(scope + key)
+        input.value = ''
+        return
       }
-      const key = 'pending:' + current.value
-      const previous = cached<Attempt | null>(key, null)
-      const inputMode = mode ?? (previous?.text === text ? previous.inputMode : undefined) ?? 'text'
-      const attempt =
-        previous?.text === text && (previous.inputMode ?? 'text') === inputMode
-          ? previous
-          : { text, id: uid(), inputMode }
-      localStorage.setItem(scope + key, JSON.stringify(attempt))
-      try {
-        await api.send(current.value, attempt.id, text, inputMode)
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 409) localStorage.removeItem(scope + key)
-        throw e
-      }
-      await reload()
-      localStorage.removeItem(scope + key)
-      input.value = ''
     })
   }
   async function decide(draft: Draft, decision: 'confirm' | 'cancel') {
@@ -163,6 +206,7 @@ export const useChat = defineStore('chat', () => {
     current,
     conversation,
     messages,
+    sentTimes,
     input,
     busy,
     error,

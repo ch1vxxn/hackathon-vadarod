@@ -17,11 +17,14 @@ const { chromium } = require('playwright')
   let browser
   try {
     browser = await chromium.launch({ executablePath: process.env.CHROME_PATH })
-    const page = await browser.newPage({ reducedMotion: 'reduce' })
+    const page = await browser.newPage({
+      reducedMotion: 'reduce',
+      permissions: ['clipboard-read', 'clipboard-write'],
+    })
     const origin = server.resolvedUrls.local[0]
     const state = { conversationId: randomUUID(), messages: [], activeDraft: null }
     const errorTrace = randomUUID()
-    const token = 'browser-test-token'
+    let authenticated = false
     const attempts = []
     const stored = new Map()
     let creates = 0
@@ -48,7 +51,8 @@ const { chromium } = require('playwright')
           },
           status,
         )
-      if (req.headers().authorization !== 'Bearer ' + token) return fail(401, 'UNAUTHORIZED')
+      assert.equal(req.headers().authorization, undefined)
+      if (!authenticated) return fail(401, 'UNAUTHORIZED')
       if (path.endsWith('/conversations')) {
         assert.deepEqual(req.postDataJSON(), {})
         creates++
@@ -111,11 +115,8 @@ const { chromium } = require('playwright')
     const alert = page.getByRole('alert')
     await input.fill('Привет из Web')
     await submit()
-    await alert.getByText(/действующий токен/).waitFor()
-    await page.getByRole('link', { name: 'Настройки' }).click()
-    await page.getByLabel('Тестовый токен').fill(token)
-    await page.getByRole('button', { name: 'Сохранить' }).click()
-    await page.getByRole('link', { name: 'Чат' }).click()
+    await alert.getByText(/Демо-сессия недоступна/).waitFor()
+    authenticated = true
     await submit()
     await alert.getByText(/Нет связи/).waitFor()
     await page.reload()
@@ -157,6 +158,22 @@ const { chromium } = require('playwright')
     await page.getByText('Новый текст', { exact: true }).waitFor()
     assert.notEqual(attempts.at(-1).clientMessageId, lastId)
     assert.equal(await page.getByRole('button', { name: 'Подтвердить' }).count(), 0)
+    const mine = page.locator('.response.mine').last()
+    assert.match(await mine.locator('time').innerText(), /^\d{2}:\d{2}$/)
+    await mine.getByRole('button', { name: 'Копировать сообщение' }).click()
+    await mine.getByRole('status').getByText('Скопировано').waitFor()
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Новый текст')
+    await mine.getByRole('button', { name: 'Редактировать сообщение' }).click()
+    assert.equal(await input.inputValue(), 'Новый текст')
+    const like = page.getByRole('button', { name: 'Поставить лайк' }).last()
+    const dislike = page.getByRole('button', { name: 'Поставить дизлайк' }).last()
+    await like.click()
+    assert.equal(await like.getAttribute('aria-pressed'), 'true')
+    await dislike.click()
+    assert.equal(await like.getAttribute('aria-pressed'), 'false')
+    await page.reload()
+    await dislike.waitFor()
+    assert.equal(await dislike.getAttribute('aria-pressed'), 'true')
     console.log(
       'PASS · B2 browser contract, Bearer, clarification, retry, trace, reload, 400/401/409/500, disconnect, empty response, timeout',
     )

@@ -10,7 +10,6 @@ import {
   Sun,
   Moon,
   PanelLeft,
-  Layers2,
   FlaskConical,
 } from 'lucide-vue-next'
 import { useChat } from './stores/chat'
@@ -42,7 +41,9 @@ const expandedHistory = ref<'chats' | 'operations'>()
 onMounted(async () => {
   try {
     await router.isReady()
-    if (chat.current) await chat.open(chat.current)
+    const shared = route.query.conversation
+    if (typeof shared === 'string' && shared) await chat.open(shared)
+    else if (chat.current) await chat.open(chat.current, true)
   } finally {
     initialized.value = true
   }
@@ -57,8 +58,13 @@ function fresh() {
   <div class="shell" :inert="starting" :aria-hidden="starting || undefined">
     <aside>
       <div class="brand">
-        <span class="brandmark"><Layers2 /></span>
-        <div>СберБизнес<small>Рабочее пространство</small></div>
+        <span class="brandmark" aria-hidden="true">
+          <svg viewBox="0 0 96 96" fill="none">
+            <path d="M70 18A37 37 0 1 0 85 48" stroke="currentColor" stroke-width="10" />
+            <path d="M30 38 46 48 77 25 83 33 46 60 30 50Z" fill="currentColor" />
+          </svg>
+        </span>
+        <div>Сбер Бизнес<small>Рабочее пространство</small></div>
       </div>
       <nav aria-label="Основная навигация">
         <RouterLink v-for="l in links" :key="l.to" :to="l.to" :aria-label="l.name" :title="l.name"

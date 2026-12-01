@@ -87,6 +87,7 @@ export class ApiError extends Error {
     message: string,
     public currentDraft?: Draft,
     public traceId?: string,
+    public code?: string,
   ) {
     super(message)
   }
