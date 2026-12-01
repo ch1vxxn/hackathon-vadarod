@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, shallowRef, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute, onBeforeRouteUpdate } from 'vue-router'
 import gsap from 'gsap'
 import {
@@ -19,6 +19,7 @@ import BubiOrb from '../components/BubiOrb.vue'
 import ResponseCard from '../components/ResponseCard.vue'
 import DraftCard from '../components/cards/DraftCard.vue'
 import VoiceMode from '../components/VoiceMode.vue'
+import { requestVoiceCapture, type PendingCapture } from '../components/voice/capture'
 import { useChat } from '../stores/chat'
 import { useEntrance } from '../components/useEntrance'
 const router = useRouter(),
@@ -32,18 +33,30 @@ const chat = useChat(),
   file = ref<File>(),
   hint = ref('')
 const origin = ref<DOMRect>()
+const pendingVoice = shallowRef<PendingCapture>()
 let departure: DOMRect | undefined
 let returnMotion: gsap.MatchMedia | undefined
-function openVoice() {
+async function openVoice() {
+  if (voice.value || pendingVoice.value) return
   origin.value = root.value?.querySelector('.orb')?.getBoundingClientRect()
   returnMotion?.revert()
-  void router.push({
-    path: route.path,
-    query: { ...route.query, voice: '1' },
-    state: { fromTextChat: true },
-  })
+  const pending = requestVoiceCapture()
+  pendingVoice.value = pending
+  try {
+    await router.push({
+      path: route.path,
+      query: { ...route.query, voice: '1' },
+      state: { fromTextChat: true },
+    })
+  } finally {
+    if (!voice.value && pendingVoice.value === pending) {
+      pending.close()
+      pendingVoice.value = undefined
+    }
+  }
 }
-function closeVoice() {
+function closeVoice(draft?: string) {
+  if (draft?.trim()) chat.input = draft
   if (window.history.state?.fromTextChat) {
     router.back()
     return
@@ -59,6 +72,7 @@ onBeforeRouteUpdate((to, from) => {
 })
 watch(voice, async (active) => {
   if (active) return
+  pendingVoice.value = undefined
   await nextTick()
   input.value?.focus({ preventScroll: true })
   const target = root.value?.querySelector<HTMLElement>('.orb')
@@ -100,7 +114,10 @@ watch(voice, async (active) => {
   })
 })
 function escapeVoice(e: KeyboardEvent) {
-  if (voice.value && e.key === 'Escape' && !e.repeat) closeVoice()
+  if (voice.value && e.key === 'Escape' && !e.repeat && !e.defaultPrevented && !e.isComposing) {
+    e.preventDefault()
+    closeVoice()
+  }
 }
 const greeting = ref(true)
 let timer: ReturnType<typeof setTimeout>
@@ -109,6 +126,7 @@ onMounted(() => {
   timer = setTimeout(() => (greeting.value = false), 1300)
 })
 onBeforeUnmount(() => {
+  pendingVoice.value?.close()
   clearTimeout(timer)
   returnMotion?.revert()
   window.removeEventListener('keydown', escapeVoice)
@@ -194,7 +212,13 @@ function removeAttachment() {
 </script>
 <template>
   <main ref="root" class="chat-page">
-    <VoiceMode v-if="voice" :submit="spoken" :origin="origin" @close="closeVoice" />
+    <VoiceMode
+      v-if="voice"
+      :submit="spoken"
+      :origin="origin"
+      :pending="pendingVoice"
+      @close="closeVoice"
+    />
     <template v-else>
       <div v-if="empty" class="welcome">
         <section class="hero enter">

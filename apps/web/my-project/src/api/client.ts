@@ -18,7 +18,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function isB2Message(value: unknown): value is Message<'user_text' | 'clarification' | 'error'> {
+function isB3Message(value: unknown): value is Message {
   return (
     object(value) &&
     typeof value.messageId === 'string' &&
@@ -29,7 +29,11 @@ function isB2Message(value: unknown): value is Message<'user_text' | 'clarificat
     Array.isArray(value.actions) &&
     object(value.data) &&
     ((value.role === 'user' && value.kind === 'user_text') ||
-      (value.role === 'assistant' && (value.kind === 'clarification' || value.kind === 'error')))
+      (value.role === 'assistant' &&
+        (value.kind === 'clarification' ||
+          value.kind === 'error' ||
+          value.kind === 'search_result' ||
+          value.kind === 'draft')))
   )
 }
 
@@ -65,7 +69,9 @@ async function request(path: string, body?: unknown): Promise<unknown> {
     )
   }
   if (!res.ok) {
-    const error = isB2Message(data) && data.kind === 'error' ? data : undefined
+
+    const error = isB3Message(data) && data.kind === 'error' ? data : undefined
+
     throw new ApiError(
       res.status,
       errors[res.status] ?? 'Сервис временно недоступен. Повторите запрос.',
@@ -91,8 +97,7 @@ const live: Adapter = {
       !object(value) ||
       value.conversationId !== key ||
       !Array.isArray(value.messages) ||
-      !value.messages.every(isB2Message) ||
-      value.activeDraft !== null
+      !value.messages.every(isB3Message)
     )
       invalidResponse()
     return { conversationId: key, messages: value.messages, activeDraft: value.activeDraft }
@@ -104,7 +109,7 @@ const live: Adapter = {
       channel: 'WEB',
       inputMode,
     })
-    if (!isB2Message(value) || value.role !== 'assistant') invalidResponse()
+    if (!isB3Message(value) || value.role !== 'assistant') invalidResponse()
     return value
   },
 }
