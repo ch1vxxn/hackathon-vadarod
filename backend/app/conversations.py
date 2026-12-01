@@ -11,6 +11,7 @@ from app.conversation_schemas import (
     SendMessage,
 )
 from app.errors import ApiError
+from app.forecast import forecast_reply
 from app.models import Client, Conversation, ConversationTurn
 from app.payment_workflow import active_draft, draft_view, payment_reply
 
@@ -100,9 +101,13 @@ async def send_message(
             kind="user_text",
             text=request.text,
         )
-        assistant = await payment_reply(
+        assistant = await forecast_reply(
             session, conversation, bank, request.text, trace_id
         )
+        if assistant is None:
+            assistant = await payment_reply(
+                session, conversation, bank, request.text, trace_id
+            )
         session.add(
             ConversationTurn(
                 conversation_id=conversation_id,

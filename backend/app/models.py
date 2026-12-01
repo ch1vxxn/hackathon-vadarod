@@ -77,6 +77,7 @@ class Conversation(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(BigInteger)
     payment_context: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    forecast_context: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
 class ConversationTurn(Base):

@@ -31,7 +31,9 @@ class Message(BaseModel):
     messageId: UUID
     traceId: UUID
     role: Literal["user", "assistant"]
-    kind: Literal["user_text", "clarification", "search_result", "draft", "error"]
+    kind: Literal[
+        "user_text", "clarification", "search_result", "draft", "forecast", "error"
+    ]
     text: str
     data: dict[str, JsonValue] = Field(default_factory=dict)
     actions: list[Literal["confirm", "cancel", "explain", "retry"]] = Field(
