@@ -14,7 +14,9 @@
     "lint:eslint": "eslint . --fix --cache",
     "format": "prettier --write --experimental-cli src/",
     "test:demo": "node tests/demo.cjs",
-    "test:transport": "node tests/transport.cjs"
+    "test:transport": "node tests/transport.cjs",
+    "test:voice": "node tests/voice.cjs",
+    "voice:model": "node scripts/install-speech-model.mjs"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.8.1",

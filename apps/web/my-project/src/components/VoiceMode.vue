@@ -10,7 +10,7 @@ import {
   type PendingCapture,
   type VoicePhase,
 } from './voice/capture'
-import { localSpeechToText } from '../api/speech'
+import { createLocalSpeechToText } from '../api/speech'
 
 const props = defineProps<{
   origin?: DOMRect
@@ -20,6 +20,9 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [draft?: string] }>()
 const state = ref<VoicePhase>('idle')
 const note = ref('')
+const speech = createLocalSpeechToText(() => {
+  if (state.value === 'transcribing') note.value = 'Распознаю запись на устройстве.'
+})
 const transcript = ref('')
 const review = ref(false)
 const root = ref<HTMLElement>()
@@ -134,6 +137,12 @@ async function start(pending = requestVoiceCapture()) {
     }
     state.value = 'listening'
     note.value = 'Говорите. Буби завершит запись после паузы.'
+    // Warm the model while audio is being recorded.
+    try {
+      speech.prepare()
+    } catch {
+      /* Transcription reports worker startup errors on demand. */
+    }
   } catch (error) {
     if (alive && capture === pending) fail(microphoneError(error))
   }
@@ -151,10 +160,13 @@ async function finishRecording() {
   note.value = 'При первом использовании браузер загружает модель. Запись остаётся на устройстве.'
   const controller = new AbortController()
   transcription = controller
+  const deadline = setTimeout(
+    () => controller.abort(new DOMException('Timeout', 'TimeoutError')),
+    240000,
+  )
   try {
     const audio = await toSpeechAudio(recorded, sampleRate)
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120000)])
-    const text = await localSpeechToText.transcribe(audio, signal)
+    const text = await speech.transcribe(audio, controller.signal)
     if (!alive || controller.signal.aborted) return
     transcript.value = text
     review.value = Boolean(text)
@@ -163,7 +175,7 @@ async function finishRecording() {
       ? 'Проверьте текст перед отправкой.'
       : 'Речь не распознана. Попробуйте ещё раз.'
   } catch (error) {
-    if (alive && !controller.signal.aborted) {
+    if (alive && controller.signal.reason?.name !== 'AbortError') {
       fail(
         error instanceof Error && error.name !== 'TimeoutError'
           ? error.message
@@ -171,6 +183,7 @@ async function finishRecording() {
       )
     }
   } finally {
+    clearTimeout(deadline)
     if (transcription === controller) transcription = undefined
   }
 }
@@ -242,6 +255,7 @@ onBeforeUnmount(() => {
   alive = false
   releaseCapture()
   transcription?.abort()
+  speech.dispose()
   clearTimeout(speechTimer)
   if (utterance) window.speechSynthesis?.cancel()
   motion?.revert()
@@ -255,7 +269,11 @@ onBeforeUnmount(() => {
     </BubiAudioVisualizer>
     <h1>{{ review && state === 'paused' ? 'Проверьте расшифровку' : labels[state] }}</h1>
     <p role="status">{{ note }}</p>
-    <form v-if="review && state !== 'speaking'" class="voice-transcript composer" @submit.prevent="sendTranscript">
+    <form
+      v-if="review && state !== 'speaking'"
+      class="voice-transcript composer"
+      @submit.prevent="sendTranscript"
+    >
       <textarea
         v-model="transcript"
         rows="2"

@@ -12,6 +12,7 @@ import {
 } from 'lucide-vue-next'
 import { useChat } from '../stores/chat'
 import ForecastCard from '../components/cards/ForecastCard.vue'
+import ForecastOverview from '../components/ForecastOverview.vue'
 import DraftCard from '../components/cards/DraftCard.vue'
 import SearchCard from '../components/cards/SearchCard.vue'
 import StatusCard from '../components/cards/StatusCard.vue'
@@ -68,9 +69,12 @@ function ask(text: string) {
 <template>
   <main class="workspace">
     <template v-if="route.name === 'analytics'"
-      ><h1>Аналитика</h1>
-      <ForecastCard v-if="forecast?.kind === 'forecast'" :data="forecast.data" />
-      <section v-else class="empty-panel">
+      ><h1 data-page-reveal>Аналитика</h1>
+      <template v-if="forecast?.kind === 'forecast'">
+        <ForecastOverview :key="forecast.messageId" :data="forecast.data" />
+        <ForecastCard :data="forecast.data" />
+      </template>
+      <section v-else class="empty-panel" data-page-reveal>
         <ChartNoAxesCombined />
         <h2>Финансовый прогноз</h2>
         <p>Запросите прогноз в чате, чтобы увидеть баланс, обязательства и ожидаемый остаток.</p>
@@ -79,8 +83,8 @@ function ask(text: string) {
         </button></section
     ></template>
     <template v-else-if="route.name === 'documents'"
-      ><h1>Документы</h1>
-      <label class="search"
+      ><h1 data-page-reveal>Документы</h1>
+      <label class="search" data-page-reveal
         ><Search :size="18" /><input
           v-model="query"
           placeholder="Поиск по документам диалога"
@@ -90,7 +94,7 @@ function ask(text: string) {
           v-if="m.kind === 'search_result'"
           :data="m.data" /><StatusCard v-if="m.kind === 'payment_status'" :data="m.data"
       /></template>
-      <section v-if="!docs.length" class="empty-panel">
+      <section v-if="!docs.length" class="empty-panel" data-page-reveal>
         <Files />
         <h2>{{ query ? 'Совпадений нет' : 'Документы диалога' }}</h2>
         <p>
@@ -104,10 +108,10 @@ function ask(text: string) {
       </section></template
     >
     <template v-else>
-      <h1>Настройки</h1>
+      <h1 data-page-reveal>Настройки</h1>
       <div class="profile-tab"><UserRound :size="16" /> Профиль</div>
       <div class="profile-layout">
-        <section class="details profile-card">
+        <section class="details profile-card" data-page-reveal>
           <div class="profile-icon"><Store :size="32" /></div>
           <h2>{{ profile.name || 'Предприниматель' }}</h2>
           <p>Локальный профиль</p>
@@ -115,7 +119,7 @@ function ask(text: string) {
             <Pencil :size="15" /> Редактировать
           </button>
         </section>
-        <form class="details profile-form" @submit.prevent="saveProfile">
+        <form class="details profile-form" data-page-reveal @submit.prevent="saveProfile">
           <label v-for="field in profileFields" :key="field.key">
             {{ field.label }}
             <input

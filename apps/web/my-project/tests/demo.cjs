@@ -81,7 +81,8 @@ const assert = require('node:assert/strict')
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     }
     await page.evaluate(() => {
-      navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Denied', 'NotAllowedError'))
+      navigator.mediaDevices.getUserMedia = () =>
+        Promise.reject(new DOMException('Denied', 'NotAllowedError'))
     })
     await btn('Голосовой режим').click()
     await page.getByRole('heading', { name: 'Голосовой ввод недоступен' }).waitFor()

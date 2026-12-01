@@ -72,6 +72,7 @@ onBeforeRouteUpdate((to, from) => {
 })
 watch(voice, async (active) => {
   if (active) return
+  pendingVoice.value?.close()
   pendingVoice.value = undefined
   await nextTick()
   input.value?.focus({ preventScroll: true })

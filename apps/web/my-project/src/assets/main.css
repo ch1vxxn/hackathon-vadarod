@@ -12,6 +12,21 @@
   --accent: #13985e;
   --tint: #ecf7ef;
   --shadow: 0 8px 30px #214a3110;
+  --button-fill: #086644;
+  --button-text: #fff;
+  --focus-ring: #339663;
+  --notice-bg: #fff0e4;
+  --notice-ink: #9c3c20;
+  --wave-edge: #a3f3ce;
+  --wave-inner: #167f60;
+  --orb-highlight: #e9ffed;
+  --orb-core: #00422e;
+  --orb-light: #6bf293;
+  --plot-1: #08774e;
+  --plot-2: #28a176;
+  --plot-3: #72bb9e;
+  --plot-4: #3a858b;
+  --plot-5: #698e76;
   color: var(--ink);
   background: var(--canvas);
 }
@@ -27,6 +42,21 @@
   --accent: #71e8a3;
   --tint: #1c3528;
   --shadow: 0 8px 28px #0002;
+  --button-fill: #8ee3b3;
+  --button-text: #09271c;
+  --focus-ring: #8ee3b3;
+  --notice-bg: #432b24;
+  --notice-ink: #ffc4a8;
+  --wave-edge: #8fffc8;
+  --wave-inner: #35bd8f;
+  --orb-highlight: #ddfff2;
+  --orb-core: #003e2d;
+  --orb-light: #76f8b5;
+  --plot-1: #75e8a6;
+  --plot-2: #3cbd8f;
+  --plot-3: #adeacc;
+  --plot-4: #78c1c6;
+  --plot-5: #9fb49e;
 }
 * {
   box-sizing: border-box;
@@ -58,7 +88,7 @@ a {
   color: var(--green);
 }
 :focus-visible {
-  outline: 3px solid #339663;
+  outline: 3px solid var(--focus-ring);
   outline-offset: 3px;
 }
 button,
@@ -147,11 +177,13 @@ aside {
   margin-top: 1px;
 }
 nav {
+  position: relative;
   display: grid;
   gap: 5px;
   margin-top: 57px;
 }
 nav a {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -172,8 +204,25 @@ nav a:hover,
   background: var(--tint);
 }
 nav a.router-link-active {
-  background: var(--mint);
   color: var(--green);
+}
+.nav-indicator {
+  position: absolute;
+  inset: 0 auto auto 0;
+  opacity: 0;
+  pointer-events: none;
+  border-radius: 13px;
+  background: var(--mint);
+}
+.nav-indicator[data-ready='true'] {
+  opacity: 1;
+}
+.page-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
 .sidebar-bottom {
   margin-top: auto;
@@ -447,8 +496,8 @@ nav a.router-link-active {
 .primary,
 .actions button.primary,
 .empty-panel button.primary {
-  background: #086644;
-  color: #fff;
+  background: var(--button-fill);
+  color: var(--button-text);
 }
 .suggestions {
   gap: 15px;
@@ -531,8 +580,8 @@ small {
   gap: 7px;
 }
 .notice {
-  color: #9c3c20;
-  background: #fff0e4;
+  color: var(--notice-ink);
+  background: var(--notice-bg);
   padding: 10px;
   border-radius: 12px;
 }
@@ -635,7 +684,76 @@ small {
   background: var(--mint);
 }
 .voice-buttons .primary {
-  background: #086644;
+  background: var(--button-fill);
+  color: var(--button-text);
+}
+
+.theme-wave-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+:root[data-theme-motion='wave'] .theme-wave-layer {
+  view-transition-name: theme-ripple;
+}
+:root[data-theme-motion='wave']::view-transition {
+  pointer-events: none;
+}
+:root[data-theme-motion='wave']::view-transition-group(root),
+:root[data-theme-motion='wave']::view-transition-group(theme-ripple) {
+  animation: hold-theme-snapshots 1.4s linear both;
+}
+:root[data-theme-motion='wave']::view-transition-old(root),
+:root[data-theme-motion='wave']::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+:root[data-theme-motion='wave']::view-transition-new(root) {
+  clip-path: var(--theme-wave-clip, inset(100%));
+}
+:root[data-theme-motion='wave']::view-transition-group(theme-ripple) {
+  z-index: 2;
+  background: linear-gradient(140deg, var(--wave-edge), var(--wave-inner), var(--wave-edge));
+  clip-path: var(--theme-wave-rim, inset(100%));
+  opacity: var(--theme-wave-glow, 0);
+}
+:root[data-theme-motion='wave']::view-transition-image-pair(theme-ripple) {
+  display: none;
+}
+@keyframes hold-theme-snapshots {
+  from {
+    visibility: visible;
+  }
+  to {
+    visibility: visible;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme-motion='fallback'],
+  :root[data-theme-motion='fallback']
+    :where(
+      .shell,
+      aside,
+      .topbar,
+      .details,
+      .empty-panel,
+      .quick,
+      .composer,
+      input,
+      textarea,
+      button,
+      nav a,
+      .nav-indicator,
+      .tag,
+      .notice,
+      small
+    ) {
+    transition:
+      background-color 0.24s,
+      border-color 0.24s,
+      color 0.24s,
+      box-shadow 0.24s;
+  }
 }
 @media (min-width: 1600px) {
   .hero {
