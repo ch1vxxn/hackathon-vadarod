@@ -34,9 +34,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(401, {})
         with lock:
             replies = list(histories.get(dialog, []))
+        if dialog.startswith("previous-"):
+            old = message("Предыдущий диалог", "user")
+            old["messageId"] = dialog
+            replies = [old]
         self.reply(200, {"conversationId": dialog, "messages": replies, "activeDraft": None})
 
     def do_POST(self):
+        if self.path == "/bubi/v1/conversations":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            return self.reply(201, {"conversationId": "created-" + str(uuid.uuid4())})
         dialog = self.path.split("/")[-2]
         scenario = dialog.split("-")[0]
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -49,7 +56,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(409, {"text": conflict})
         if first:
             if scenario == "timeout":
-                time.sleep(20)
+                # The app's POST idle timeout is 45 seconds; exceed it without sending a response.
+                time.sleep(50)
                 return
             if scenario == "disconnect":
                 self.close_connection = True

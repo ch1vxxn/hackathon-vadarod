@@ -1,11 +1,14 @@
 import SwiftUI
 
 struct ChatView: View {
-    @Bindable var model: ChatViewModel
+    let model: ChatViewModel
     let openChat: (() -> Void)?
+    let focusComposerOnEntry: Bool
     let openSettings: () -> Void
     let openDraft: (String) -> Void
     @FocusState private var composing: Bool
+    @State private var didRequestInitialFocus = false
+    @State private var isFollowingLatest = true
     @State private var forecastTrace: ForecastTrace?
 
     private struct ForecastTrace: Identifiable { let id: String }
@@ -15,7 +18,7 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             if openChat != nil { chatHeader }
-            FeedbackView(model: model, openSettings: openSettings)
+            FeedbackView(model: model, openSettings: showSettings)
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
@@ -27,12 +30,12 @@ struct ChatView: View {
                             MessageBubble(
                                 message: message,
                                 retry: retryAction(for: message),
+                                retryEnabled: retryAvailability(for: message),
                                 choose: choiceAction(for: message),
                                 choicesEnabled: !model.working,
                                 explainForecast: forecastExplanation(for: message),
                                 clarifyLegal: { composing = true }
                             )
-                                .transition(reduceMotion ? .opacity : .offset(y: 8).combined(with: .opacity))
                         }
                         if openChat == nil, let draft = model.conversation?.activeDraft {
                             Button { composing = false; openDraft(draft.draftId) } label: {
@@ -49,21 +52,33 @@ struct ChatView: View {
                 }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: model.conversation?.messages.last?.id) { _, last in
-                    if last != nil {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.4)) { reader.scrollTo("end", anchor: .bottom) }
+                .onScrollPhaseChange { previous, phase, context in
+                    // Layout changes from the keyboard and new messages do not change
+                    // whether the reader wants to follow the end of the conversation.
+                    if phase == .interacting {
+                        isFollowingLatest = false
+                    } else if phase == .idle, previous == .interacting || previous == .decelerating {
+                        let geometry = context.geometry
+                        isFollowingLatest = geometry.contentSize.height - geometry.visibleRect.maxY <= 120
                     }
+                }
+                .onChange(of: model.conversation?.messages.last?.id) { previous, last in
+                    guard last != nil, previous == nil || isFollowingLatest else { return }
+                    let animation: Animation? = reduceMotion || previous == nil ? nil : .easeOut(duration: 0.18)
+                    withAnimation(animation) { reader.scrollTo("end", anchor: .bottom) }
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { chatComposer }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            ChatComposer(model: model, composing: $composing, openChat: openChat, openSettings: showSettings)
+        }
         .background(theme.bg.ignoresSafeArea())
         .toolbarVisibility(openChat == nil ? .visible : .hidden, for: .navigationBar)
         .navigationTitle("Диалог BUBI").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if openChat == nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Настройки", systemImage: "gearshape", action: openSettings)
+                    Button("Настройки", systemImage: "gearshape", action: showSettings)
                         .foregroundStyle(theme.accent)
                 }
             }
@@ -71,7 +86,11 @@ struct ChatView: View {
         .sheet(item: $forecastTrace) { trace in
             TraceSheet(traceID: trace.id, api: APIClient(settings: model.settings))
         }
-        .task { if openChat == nil { composing = true } }
+        .task {
+            guard focusComposerOnEntry, !didRequestInitialFocus else { return }
+            didRequestInitialFocus = true
+            composing = true
+        }
     }
 
     private func forecastExplanation(for message: Message) -> (() -> Void)? {
@@ -96,14 +115,20 @@ struct ChatView: View {
         }
     }
 
+    private func retryAvailability(for message: Message) -> (() -> Bool)? {
+        guard case let .error(problem) = message.payload, problem.code == "BANK_READ_FAILED" else {
+            return nil
+        }
+        return { model.canRetryBankRead }
+    }
+
     private func retryAction(for message: Message) -> (() -> Void)? {
         guard message.allowedActions.contains("retry"), !model.working, !model.offline else { return nil }
         switch message.payload {
         case let .status(status) where status.status == "processing" && status.version != nil:
             return { model.retryPayment(message) }
         case let .error(problem) where problem.code == "BANK_READ_FAILED"
-            && message.id == model.conversation?.messages.last?.id && model.ready
-            && model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+            && message.id == model.conversation?.messages.last?.id && model.ready:
             return { model.retryBankRead() }
         default:
             return nil
@@ -145,12 +170,25 @@ struct ChatView: View {
         .padding(.horizontal, 20).padding(.vertical, 8)
     }
 
+    private func showSettings() {
+        composing = false
+        openSettings()
+    }
+
     private func startComposing() {
         if let openChat { openChat() } else { composing = true }
     }
+}
 
-    // MARK: - Composer
-    private var chatComposer: some View {
+// MARK: - Composer
+private struct ChatComposer: View {
+    @Bindable var model: ChatViewModel
+    var composing: FocusState<Bool>.Binding
+    let openChat: (() -> Void)?
+    let openSettings: () -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "paperclip").font(.system(size: 18, weight: .medium))
                 .foregroundStyle(theme.accent.opacity(0.7))
@@ -164,22 +202,28 @@ struct ChatView: View {
                     .accessibilityIdentifier("openComposer")
             } else {
                 TextField("Что нужно сделать?", text: $model.input, axis: .vertical)
-                    .focused($composing).lineLimit(1...4)
+                    .autocorrectionDisabled()
+                    .focused(composing).lineLimit(1...4)
                     .accessibilityIdentifier("composer")
                     .foregroundStyle(theme.text).tint(theme.accent)
             }
             Button("Отправить", systemImage: "arrow.up") {
                 if let openChat { openChat() }
                 else if model.state == .setup { openSettings() }
-                else { composing = false; model.send() }
+                else { model.send() }
             }.labelStyle(.iconOnly).font(.headline).frame(width: 44, height: 44)
                 .foregroundStyle(theme.textInverse)
                 .background(Circle().fill(theme.accent))
                 .buttonStyle(PressFeedbackStyle())
-                .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!model.ready && model.state != .setup) || model.awaitingPayment)
+                .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!model.ready && model.state != .setup) || model.working || model.awaitingPayment)
         }
         .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
-        .liquidGlass(radius: 24, tint: theme.glass, fallback: theme.surface, border: theme.glassBorder)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 24))
+        .overlay {
+            RoundedRectangle(cornerRadius: 24)
+                .strokeBorder(theme.glassBorder, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
         .padding(.horizontal, 20).padding(.vertical, 8)
     }
 }

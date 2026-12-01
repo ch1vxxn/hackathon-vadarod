@@ -22,6 +22,24 @@ final class CheckpointTests: XCTestCase {
     }
 
     @MainActor
+    func testNewChatKeepsKeyboardHiddenUntilComposerTapped() {
+        let app = XCUIApplication()
+        app.launch()
+
+        let newChat = app.buttons["newChat"]
+        XCTAssertTrue(newChat.waitForExistence(timeout: 5))
+        newChat.tap()
+
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
+
+        composer.tap()
+        composer.typeText("Test BUBI")
+        XCTAssertEqual(composer.value as? String, "Test BUBI")
+    }
+
+    @MainActor
     func testFixtureChatAndDraft() async throws {
         let app = XCUIApplication()
         app.launch()
@@ -29,7 +47,7 @@ final class CheckpointTests: XCTestCase {
         guard simulation.waitForExistence(timeout: 8) else {
             throw XCTSkip("Сначала подключите симулятор к fixture_server.py")
         }
-        app.buttons["openComposer"].tap()
+        app.buttons["openComposerSend"].tap()
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
         func send(_ text: String) {
             composer.tap()
@@ -104,7 +122,7 @@ final class CheckpointTests: XCTestCase {
         XCTAssertEqual(app.textFields["dialog"].value as? String, settings.dialog)
         app.buttons["Закрыть"].tap()
         app.navigationBars["История чатов"].buttons.firstMatch.tap()
-        app.buttons["openComposer"].tap()
+        app.buttons["openComposerSend"].tap()
         XCTAssertTrue(element(containing: "Уточните", in: app).waitForExistence(timeout: 12))
         XCTAssertFalse(app.buttons["openDraft"].exists)
     }
@@ -124,7 +142,7 @@ final class CheckpointTests: XCTestCase {
         let settings = try LiveSettings()
         let app = launchLive(settings)
         XCTAssertFalse(element(containing: "Симуляция", in: app).exists)
-        app.buttons["openComposer"].tap()
+        app.buttons["openComposerSend"].tap()
         let messages = try await Self.history(settings)
         let webText = ProcessInfo.processInfo.environment["B2_WEB_TEXT"] ?? "Тест с Web"
         let webIndex = try XCTUnwrap(messages.lastIndex { $0.role == "user" && $0.text == webText })
@@ -147,7 +165,7 @@ final class CheckpointTests: XCTestCase {
         capture("02-ios-response", app)
         app.terminate()
         app.launch()
-        app.buttons["openComposer"].tap()
+        app.buttons["openComposerSend"].tap()
         XCTAssertTrue(response.waitForExistence(timeout: 10))
         XCTAssertTrue(ownText.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["openDraft"].exists)

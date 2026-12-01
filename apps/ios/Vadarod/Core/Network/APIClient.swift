@@ -32,7 +32,17 @@ enum APIError: Error {
 }
 
 struct APIClient: Sendable {
+    private static let getSession = makeSession(idleTimeout: 15, resourceTimeout: 30)
+    private static let postSession = makeSession(idleTimeout: 45, resourceTimeout: 90)
+
     let settings: DemoSettings
+
+    private static func makeSession(idleTimeout: TimeInterval, resourceTimeout: TimeInterval) -> URLSession {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = idleTimeout
+        configuration.timeoutIntervalForResource = resourceTimeout
+        return URLSession(configuration: configuration)
+    }
 
     struct Reply: Sendable {
         let bytes: Data
@@ -104,7 +114,8 @@ struct APIClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let bytes: Data
         let response: URLResponse
-        do { (bytes, response) = try await URLSession.shared.data(for: request) }
+        let session = body == nil ? Self.getSession : Self.postSession
+        do { (bytes, response) = try await session.data(for: request) }
         catch let error as URLError where error.code == .appTransportSecurityRequiresSecureConnection { throw APIError.insecureConnection }
         catch let error as URLError where error.code == .timedOut { throw APIError.timeout }
         catch let error as URLError where error.code == .notConnectedToInternet { throw APIError.offline }

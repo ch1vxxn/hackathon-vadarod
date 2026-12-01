@@ -8,6 +8,7 @@ struct HomeView: View {
     let openVoice: () -> Void
     let openHistory: () -> Void
     let openProfile: () -> Void
+    let openSettings: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var type
@@ -28,6 +29,7 @@ struct HomeView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            FeedbackView(model: model, openSettings: openSettings)
             ScrollView {
                 VStack(spacing: 20) {
                     heroSection
@@ -51,9 +53,11 @@ struct HomeView: View {
             animateTitle = true
             return
         }
-        withAnimation(.spring(response: 0.6, dampingFraction: 0.7).delay(0.1)) { animateOrb = true }
-        withAnimation(.spring(response: 0.6, dampingFraction: 0.7).delay(0.3)) { animateTitle = true }
-        withAnimation(.spring(response: 0.6, dampingFraction: 0.7).delay(0.5)) { animateCards = true }
+        withAnimation(.easeOut(duration: 0.22)) {
+            animateOrb = true
+            animateTitle = true
+            animateCards = true
+        }
     }
 
     // MARK: - Hero
@@ -124,19 +128,14 @@ struct HomeView: View {
                 columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: type.isAccessibilitySize ? 1 : 2),
                 spacing: 12
             ) {
-                ForEach(Array(actions.enumerated()), id: \.1.1) { index, pair in
+                ForEach(actions, id: \.1) { pair in
                     Button {
                         model.input = pair.1
                         openChat()
                     } label: { quickCard(icon: pair.0, title: pair.1) }
                     .buttonStyle(PressFeedbackStyle())
                     .opacity(animateCards ? 1 : 0)
-                    .offset(y: animateCards ? 0 : 20)
-                    .animation(
-                        reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.7)
-                            .delay(0.5 + Double(index) * 0.08),
-                        value: animateCards
-                    )
+                    .offset(y: animateCards ? 0 : 8)
                 }
             }
         }
@@ -228,13 +227,15 @@ struct HomeView: View {
             .accessibilityLabel("Профиль")
             .accessibilityHint("Открывает заглушку профиля")
             .accessibilityIdentifier("profile")
-            Button(action: openChat) {
+            Button(action: newChat) {
                 Text("Что нужно сделать?")
                     .lineLimit(1).foregroundStyle(palette.textSecondary)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressFeedbackStyle())
+            .disabled(model.working)
+            .accessibilityHint("Создаёт новый диалог с BUBI")
             .accessibilityIdentifier("openComposer")
 
             Button(action: openVoice) {
@@ -256,7 +257,7 @@ struct HomeView: View {
                     .background(Circle().fill(palette.accent))
             }
             .buttonStyle(PressFeedbackStyle())
-            .accessibilityIdentifier("openComposer")
+            .accessibilityIdentifier("openComposerSend")
         }
         .padding(.leading, 8).padding(.trailing, 8)
         .frame(height: 58)

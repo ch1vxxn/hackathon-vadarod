@@ -15,7 +15,12 @@ final class ChatViewModel {
     var settings = DemoSettings.load()
     var input = ""
     var state = State.setup
-    var conversation: Conversation?
+    private(set) var conversation: Conversation? {
+        didSet {
+            if conversation == nil { snapshot = nil }
+        }
+    }
+    @ObservationIgnored private var snapshot: (key: String, bytes: Data)?
     var simulation = false
     var notice: String?
     private(set) var draftChanges: [String] = []
@@ -64,7 +69,6 @@ final class ChatViewModel {
 
     func newChat() {
         guard !working else { return }
-        rememberCurrentChat()
         settings.conversationID = ""
         try? settings.save()
         conversation = nil
@@ -80,7 +84,6 @@ final class ChatViewModel {
     func openSession(_ id: String) {
         guard !working else { return }
         if id == settings.conversationID, conversation != nil { return }
-        rememberCurrentChat()
         settings.conversationID = id
         pendingMessage = nil
         try? settings.save()
@@ -154,14 +157,27 @@ final class ChatViewModel {
             settings.conversationID = try reply.decode(APIClient.NewConversation.self).conversationId
             try settings.save()
         }
-        let (fresh, result) = try await loadConversation(using: settings)
+        let previous: (conversation: Conversation, bytes: Data)?
+        if let conversation, let snapshot, snapshot.key == settings.cacheKey {
+            previous = (conversation, snapshot.bytes)
+        } else {
+            previous = nil
+        }
+        let (fresh, result) = try await loadConversation(using: settings, reusing: previous)
         try Task.checkCancellation()
         applyConversation(fresh, result: result)
     }
 
-    private func loadConversation(using session: DemoSettings) async throws -> (Conversation, APIClient.Reply) {
+    private func loadConversation(
+        using session: DemoSettings,
+        reusing previous: (conversation: Conversation, bytes: Data)? = nil
+    ) async throws -> (Conversation, APIClient.Reply) {
         let result = try await APIClient(settings: session).request(["conversations", session.conversationID])
         try Task.checkCancellation()
+        if let previous, previous.conversation.conversationId == session.conversationID,
+           previous.bytes == result.bytes {
+            return (previous.conversation, result)
+        }
         let fresh = try await Task.detached(priority: .userInitiated) {
             try result.decode(Conversation.self)
         }.value
@@ -175,21 +191,28 @@ final class ChatViewModel {
             settings.conversationID = fresh.conversationId
             try? settings.save()
         }
-        conversation = fresh
+        let cacheKey = settings.cacheKey
+        let snapshotChanged = snapshot?.key != cacheKey || snapshot?.bytes != result.bytes
+        if snapshotChanged {
+            conversation = fresh
+            snapshot = (key: cacheKey, bytes: result.bytes)
+        }
         uncertainPayment = loadUncertainPayment()
         if let ref = uncertainPayment,
-           let status = fresh.messages.reversed().compactMap({ message -> Payload.Status? in
-               guard case let .status(status) = message.payload,
-                     status.draftId == ref.draftId, status.version == ref.version else { return nil }
-               return status
-           }).first, status.status != "processing" {
+           let message = fresh.messages.last(where: { message in
+               guard case let .status(status) = message.payload else { return false }
+               return status.draftId == ref.draftId && status.version == ref.version
+           }),
+           case let .status(status) = message.payload,
+           status.status != "processing" {
             clearPayment(ref)
             setUncertainPayment(nil)
             pendingMessage = nil
             notice = "Статус платежа обновлён."
         }
-        simulation = result.simulation
+        if simulation != result.simulation { simulation = result.simulation }
         state = fresh.messages.isEmpty ? .empty : .content
+        guard snapshotChanged else { return }
         rememberCurrentChat()
         if let saved = cache() {
             if saved.bytes != result.bytes {
@@ -208,7 +231,9 @@ final class ChatViewModel {
     }
 
     private func run(isRefresh: Bool = false, _ operation: @escaping @MainActor () async throws -> Void) {
-        let previousState = state
+        let stateAfterCancellation: State = state == .loading
+            ? .failed("Обновление диалога прервано. Повторите попытку.")
+            : state
         busy = true
         state = .loading
         let task = Task {
@@ -226,7 +251,7 @@ final class ChatViewModel {
                 try await operation()
             } catch {
                 if Task.isCancelled {
-                    state = previousState
+                    state = stateAfterCancellation
                     return
                 }
                 let error = error as? APIError ?? .decoding
@@ -237,7 +262,18 @@ final class ChatViewModel {
                     pendingMessage = nil
                 case .network, .offline, .timeout:
                     guard conversation == nil else { break }
-                    if let saved = cache() { conversation = try? JSONDecoder().decode(Conversation.self, from: saved.bytes) }
+                    let cacheKey = settings.cacheKey
+                    if let bytes = cache()?.bytes {
+                        let restored = await Task.detached(priority: .userInitiated) {
+                            try? JSONDecoder().decode(Conversation.self, from: bytes)
+                        }.value
+                        guard !Task.isCancelled else {
+                            state = stateAfterCancellation
+                            return
+                        }
+                        guard conversation == nil, settings.cacheKey == cacheKey else { return }
+                        conversation = restored
+                    }
                 default: break
                 }
                 state = .failed(error.notice)
@@ -307,8 +343,13 @@ final class ChatViewModel {
         else { refresh() }
     }
 
+    var canRetryBankRead: Bool {
+        !working && ready && !awaitingPayment
+            && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     func retryBankRead() {
-        guard !working, ready, input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard canRetryBankRead else { return }
         input = "Повтори запрос"
         send()
     }

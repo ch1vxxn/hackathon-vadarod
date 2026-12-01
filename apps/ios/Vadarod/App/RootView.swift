@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-enum Route: Hashable { case chat, draft(String) }
+enum Route: Hashable { case chat(focusComposer: Bool), draft(String) }
 
 struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -13,6 +13,7 @@ struct RootView: View {
     @State private var settingsOpen = false
     @State private var profileOpen = false
     @State private var showVoice = false
+    @State private var openChatAfterVoice = false
     @State private var showsSplash = true
     @State private var showsHistory = false
 
@@ -31,7 +32,7 @@ struct RootView: View {
                             ],
                             center: .center, startRadius: 16, endRadius: 460
                         )
-                        StartOrbView(diameter: 136)
+                        StartOrbView(diameter: 136, animated: false)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
@@ -42,10 +43,11 @@ struct RootView: View {
             }
             .task {
                 guard showsSplash else { return }
+                if reduceMotion { showsSplash = false; return }
                 do {
-                    try await Task.sleep(for: .milliseconds(reduceMotion ? 250 : 700))
+                    try await Task.sleep(for: .milliseconds(180))
                 } catch { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+                withAnimation(.easeOut(duration: 0.16)) {
                     showsSplash = false
                 }
             }
@@ -55,18 +57,23 @@ struct RootView: View {
         NavigationStack(path: $path) {
             HomeView(
                 model: model,
-                openChat: { path.append(.chat) },
-                newChat: { model.newChat(); path.append(.chat) },
+                openChat: { openChat(focusComposer: true) },
+                newChat: {
+                    guard path.isEmpty, !model.working else { return }
+                    model.newChat()
+                    openChat(focusComposer: false)
+                },
                 openVoice: { showVoice = true },
                 openHistory: { setHistory(open: true) },
-                openProfile: { profileOpen = true }
+                openProfile: { profileOpen = true },
+                openSettings: { settingsOpen = true }
             )
             .environment(\.mascotMotionEnabled,
                          !showsSplash && path.isEmpty && !showsHistory && !settingsOpen && !profileOpen && !showVoice)
             .navigationDestination(for: Route.self) { route in
                 switch route {
-                case .chat:
-                    ChatView(model: model, openChat: nil, openSettings: { settingsOpen = true },
+                case let .chat(focusComposer):
+                    ChatView(model: model, openChat: nil, focusComposerOnEntry: focusComposer, openSettings: { settingsOpen = true },
                              openDraft: { path.append(.draft($0)) })
                 case let .draft(id): DraftView(model: model, draftID: id)
                 }
@@ -78,10 +85,14 @@ struct RootView: View {
         .tint(Theme.palette(for: colorScheme).accent)
         .sheet(isPresented: $settingsOpen) { SettingsView(model: model) }
         .sheet(isPresented: $profileOpen) { ProfileView() }
-        .fullScreenCover(isPresented: $showVoice) {
+        .fullScreenCover(isPresented: $showVoice, onDismiss: {
+            guard openChatAfterVoice else { return }
+            openChatAfterVoice = false
+            openChat(focusComposer: true)
+        }) {
             VoiceView {
+                openChatAfterVoice = true
                 showVoice = false
-                path.append(.chat)
             }
         }
         .withTheme()
@@ -96,37 +107,44 @@ struct RootView: View {
         GeometryReader { geometry in
             let width = min(390, geometry.size.width * 0.88)
             ZStack(alignment: .leading) {
-                Color.black
-                    .opacity(showsHistory ? 0.35 : 0)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture { setHistory(open: false) }
-                    .accessibilityHidden(true)
+                if showsHistory {
+                    Color.black.opacity(0.35)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { setHistory(open: false) }
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
 
-                NavigationStack {
-                    ChatHistoryView(
-                        model: model,
-                        openSession: { id in
-                            setHistory(open: false)
-                            model.openSession(id)
-                            path.append(.chat)
-                        },
-                        openSettings: { settingsOpen = true },
-                        close: { setHistory(open: false) }
-                    )
+                    NavigationStack {
+                        ChatHistoryView(
+                            model: model,
+                            openSession: { id in
+                                guard !model.working else { return }
+                                setHistory(open: false)
+                                model.openSession(id)
+                                openChat(focusComposer: false)
+                            },
+                            openSettings: { settingsOpen = true },
+                            close: { setHistory(open: false) }
+                        )
+                    }
+                    .frame(width: width)
+                    .accessibilityAddTraits(.isModal)
+                    .accessibilityAction(.escape) { setHistory(open: false) }
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                    .zIndex(1)
                 }
-                .frame(width: width)
-                .offset(x: showsHistory || reduceMotion ? 0 : -width)
-                .opacity(showsHistory || !reduceMotion ? 1 : 0)
-                .accessibilityAddTraits(.isModal)
-                .accessibilityAction(.escape) { setHistory(open: false) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .animation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.48, dampingFraction: 0.88),
-                       value: showsHistory)
+            .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.22), value: showsHistory)
         }
         .accessibilityHidden(!showsHistory)
         .allowsHitTesting(showsHistory)
+    }
+
+    private func openChat(focusComposer: Bool) {
+        guard path.isEmpty else { return }
+        path.append(.chat(focusComposer: focusComposer))
     }
 
     private func setHistory(open: Bool) {

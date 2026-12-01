@@ -4,6 +4,7 @@ struct MessageBubble: View {
     let message: Message
     var workspaceCard = false
     var retry: (() -> Void)?
+    var retryEnabled: (() -> Bool)?
     var choose: ((String) -> Void)?
     var choicesEnabled = true
     var explainForecast: (() -> Void)?
@@ -15,7 +16,7 @@ struct MessageBubble: View {
         VStack(alignment: .leading, spacing: 10) {
             // Header
             Label(isUser ? "Вы" : "BUBI",
-                  systemImage: isUser ? "person.circle.fill" : "sparkles.radar")
+                  systemImage: isUser ? "person.circle.fill" : "sparkles")
                 .font(.caption.bold())
                 .foregroundStyle(theme.accent)
 
@@ -139,6 +140,7 @@ struct MessageBubble: View {
             if let retry {
                 Button("Повторить запрос", action: retry)
                     .buttonStyle(SecondaryButton())
+                    .disabled(retryEnabled?() == false)
             }
         }
         .padding(16)
