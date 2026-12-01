@@ -46,7 +46,7 @@ struct ChatView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-        .background(Theme.glassGradient.ignoringSafeArea())
+        .background(Theme.glassGradient.ignoresSafeArea())
         .toolbarVisibility(openChat == nil ? .visible : .hidden, for: .navigationBar)
         .navigationTitle("Диалог BUBI").navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -122,6 +122,7 @@ struct ChatView: View {
                     .focused($composing).lineLimit(1...4)
                     .foregroundStyle(Theme.text)
                     .tint(Theme.green)
+                    .accessibilityIdentifier("composer")
             }
             Button("Отправить", systemImage: "arrow.up") {
                 if let openChat { openChat() }

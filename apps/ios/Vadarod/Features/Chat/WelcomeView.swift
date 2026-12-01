@@ -1,5 +1,58 @@
 import SwiftUI
 
+struct WelcomeView: View {
+    var width: CGFloat
+    let select: (String) -> Void
+
+    private let prompts = [
+        ("list.bullet.rectangle", "Оплатить счёт"),
+        ("building.columns", "Уплатить налоги"),
+        ("person.2", "Выплатить зарплату"),
+        ("arrow.left.arrow.right", "Перевести себе")
+    ]
+
+    var body: some View {
+        VStack(spacing: 20) {
+            OrbView(diameter: min(width * 0.56, width >= 700 ? 260 : 200))
+                .frame(maxWidth: .infinity)
+
+            Text("Чем помочь\nвашему бизнесу?")
+                .font(.system(size: 26, weight: .bold, design: .rounded))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(Theme.text)
+
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                spacing: 12
+            ) {
+                ForEach(prompts, id: \.1) { icon, title in
+                    Button { select(title) } label: { card(icon: icon, title: title) }
+                        .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func card(icon: String, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Theme.green)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Theme.greenSoft))
+            Spacer(minLength: 2)
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+        .glass()
+    }
+}
+
 struct HomeView: View {
     let model: ChatViewModel
     let openChat: () -> Void
@@ -31,7 +84,7 @@ struct HomeView: View {
             }
             composer
         }
-        .background(Theme.glassGradient.ignoringSafeArea())
+        .background(Theme.glassGradient.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
     }
 
@@ -51,6 +104,7 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Новый чат")
+            .accessibilityIdentifier("newChat")
 
             VStack(spacing: 2) {
                 Text("Чем помочь")
@@ -131,6 +185,7 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Настройки")
+            .accessibilityIdentifier("settings")
 
             Spacer()
             VStack(spacing: 2) {
@@ -199,6 +254,7 @@ struct HomeView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("openComposer")
             Button("Отправить", systemImage: "arrow.up", action: openChat)
                 .labelStyle(.iconOnly)
                 .font(.headline)

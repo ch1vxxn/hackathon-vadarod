@@ -38,7 +38,7 @@ struct DraftView: View {
                 }
             }.padding(20)
         }
-        .background(Theme.glassGradient.ignoringSafeArea())
+        .background(Theme.glassGradient.ignoresSafeArea())
         .navigationTitle("Черновик").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $settingsOpen) { SettingsView(model: model) }
     }
