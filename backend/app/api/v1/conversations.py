@@ -1,9 +1,11 @@
 from uuid import UUID
 
-from fastapi import APIRouter
+import httpx
+from fastapi import APIRouter, Request
 
 from app import conversations
 from app.api.dependencies import Owner, Session
+from app.bank_gateway import BankGateway
 from app.conversation_schemas import (
     ConversationCreated,
     ConversationView,
@@ -28,5 +30,13 @@ async def read(id: UUID, session: Session, owner: Owner) -> ConversationView:
 
 
 @router.post("/{id}/messages", response_model=Message)
-async def send(id: UUID, body: SendMessage, session: Session, owner: Owner) -> Message:
-    return await conversations.send_message(session, id, owner, body)
+async def send(
+    id: UUID,
+    body: SendMessage,
+    session: Session,
+    owner: Owner,
+    request: Request,
+) -> Message:
+    http: httpx.AsyncClient = request.app.state.bank_http
+    gateway = BankGateway(http, owner, request.headers.get("Authorization", ""))
+    return await conversations.send_message(session, id, owner, body, gateway)
