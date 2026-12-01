@@ -6,8 +6,8 @@ struct ChatView: View {
     let openSettings: () -> Void
     let openDraft: (String) -> Void
     @FocusState private var composing: Bool
-    @State private var viewport: CGSize = .zero
     @Environment(\.theme) var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,14 +15,18 @@ struct ChatView: View {
             FeedbackView(model: model, openSettings: openSettings)
             ScrollViewReader { reader in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         if openChat != nil || model.conversation?.messages.isEmpty != false {
                             WelcomeMini(select: { model.input = $0; startComposing() })
                                 .padding(.top, 16)
                         }
                         ForEach(openChat == nil ? (model.conversation?.messages ?? []) : []) { message in
-                            MessageBubble(message: message)
-                                .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
+                            MessageBubble(
+                                message: message,
+                                api: APIClient(settings: model.settings),
+                                retry: retryAction(for: message)
+                            )
+                                .transition(reduceMotion ? .opacity : .offset(y: 8).combined(with: .opacity))
                         }
                         if openChat == nil, let draft = model.conversation?.activeDraft {
                             Button { composing = false; openDraft(draft.draftId) } label: {
@@ -34,15 +38,14 @@ struct ChatView: View {
                         }
                         Color.clear.frame(height: 1).id("end")
                     }
-                    .frame(minHeight: max(0, viewport.height - 16), alignment: openChat == nil ? .top : .center)
                     .padding(.horizontal, 20).padding(.vertical, 8)
                     .background { Color.clear.contentShape(Rectangle()).onTapGesture { composing = false } }
                 }
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: model.conversation?.messages.last?.id) { _, last in
                     if last != nil {
-                        withAnimation(.spring(response: 0.4)) { reader.scrollTo("end", anchor: .bottom) }
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.4)) { reader.scrollTo("end", anchor: .bottom) }
                     }
                 }
             }
@@ -60,7 +63,20 @@ struct ChatView: View {
             }
         }
         .task { if openChat == nil { composing = true } }
-        .animation(.spring(response: 0.4), value: model.conversation?.messages.count)
+    }
+
+    private func retryAction(for message: Message) -> (() -> Void)? {
+        guard message.allowedActions.contains("retry"), !model.working, !model.offline else { return nil }
+        switch message.payload {
+        case let .status(status) where status.status == "processing" && status.version != nil:
+            return { model.retryPayment(message) }
+        case let .error(problem) where problem.code == "BANK_READ_FAILED"
+            && message.id == model.conversation?.messages.last?.id && model.ready
+            && model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+            return { model.retryBankRead() }
+        default:
+            return nil
+        }
     }
 
     // MARK: - Header
@@ -118,6 +134,7 @@ struct ChatView: View {
             } else {
                 TextField("Что нужно сделать?", text: $model.input, axis: .vertical)
                     .focused($composing).lineLimit(1...4)
+                    .accessibilityIdentifier("composer")
                     .foregroundStyle(theme.text).tint(theme.accent)
             }
             Button("Отправить", systemImage: "arrow.up") {
@@ -127,10 +144,11 @@ struct ChatView: View {
             }.labelStyle(.iconOnly).font(.headline).frame(width: 44, height: 44)
                 .foregroundStyle(theme.textInverse)
                 .background(Circle().fill(theme.accent))
+                .buttonStyle(PressFeedbackStyle())
                 .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!model.ready && model.state != .setup))
         }
         .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
-        .glass()
+        .liquidGlass(radius: 24, tint: theme.glass, fallback: theme.surface, border: theme.glassBorder)
         .padding(.horizontal, 20).padding(.vertical, 8)
     }
 }
@@ -144,7 +162,7 @@ struct WelcomeMini: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            OrbView(diameter: 100)
+            StartOrbView(diameter: 64, animated: false)
             Text("Чем помочь вашему бизнесу?")
                 .font(.system(size: 20, weight: .bold, design: .rounded))
                 .foregroundStyle(theme.text)
@@ -159,7 +177,7 @@ struct WelcomeMini: View {
                         .frame(maxWidth: .infinity)
                         .glass(radius: 14)
                         .foregroundStyle(theme.accent)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(PressFeedbackStyle())
                 }
             }
         }

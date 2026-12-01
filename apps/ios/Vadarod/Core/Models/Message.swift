@@ -28,17 +28,22 @@ struct Message: Decodable, Identifiable, Sendable {
         actions = try box.decode([String].self, forKey: .actions)
         kind = try box.decode(String.self, forKey: .kind)
         data = try box.decode(TraceValue.self, forKey: .data)
+        payload = (try? Self.decodePayload(kind, from: box)) ?? .unknown
+    }
+
+    private static func decodePayload(_ kind: String, from box: KeyedDecodingContainer<Keys>) throws -> Payload {
         switch kind {
-        case "user_text": payload = .user
-        case "clarification": payload = .clarification(try box.decode(Payload.Missing.self, forKey: .data).missing)
-        case "search_result": payload = .search(try box.decode(Payload.Results.self, forKey: .data).items)
-        case "draft": payload = .draft(try box.decode(Draft.self, forKey: .data))
-        case "forecast": payload = .forecast(try box.decode(Forecast.self, forKey: .data))
-        case "payment_status": payload = .status(try box.decode(Payload.Status.self, forKey: .data))
-        case "explanation": payload = .explanation(try box.decode(Payload.Explanation.self, forKey: .data))
-        case "error": payload = .error(try box.decode(Payload.Problem.self, forKey: .data))
-        case "legal_answer": payload = .legal(try box.decode(LegalAnswer.self, forKey: .data))
-        default: payload = .unknown
+        case "user_text": return .user
+        case "assistant_text": return .assistant
+        case "clarification": return .clarification(try box.decode(Payload.Missing.self, forKey: .data).missing)
+        case "search_result": return .search(try box.decode(Payload.Results.self, forKey: .data).items)
+        case "draft": return .draft(try box.decode(Draft.self, forKey: .data))
+        case "forecast": return .forecast(try box.decode(Forecast.self, forKey: .data))
+        case "payment_status": return .status(try box.decode(Payload.Status.self, forKey: .data))
+        case "explanation": return .explanation(try box.decode(Payload.Explanation.self, forKey: .data))
+        case "error": return .error(try box.decode(Payload.Problem.self, forKey: .data))
+        case "legal_answer": return .legal(try box.decode(LegalAnswer.self, forKey: .data))
+        default: return .unknown
         }
     }
 }

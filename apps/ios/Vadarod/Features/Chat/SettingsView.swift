@@ -3,9 +3,14 @@ import SwiftUI
 struct SettingsView: View {
     let model: ChatViewModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.theme) var theme
+    @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var focus: Field?
     @State private var fields: DemoSettings
     @State private var error: String?
+    @State private var connecting = false
+
+    private enum Field { case address, token }
 
     init(model: ChatViewModel) {
         self.model = model
@@ -14,33 +19,106 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Демо-сервер") {
-                    TextField("Адрес с /bubi/v1", text: $fields.address)
-                        .keyboardType(.URL).accessibilityIdentifier("server")
-                        .foregroundStyle(theme.text)
-                    SecureField("Токен демо-сессии", text: $fields.token)
-                        .accessibilityIdentifier("token")
-                        .foregroundStyle(theme.text)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Адрес демо-сервера").font(.subheadline.weight(.semibold))
+                            TextField("https://сервер/bubi/v1", text: $fields.address)
+                                .keyboardType(.URL)
+                                .focused($focus, equals: .address)
+                                .accessibilityLabel("Адрес демо-сервера")
+                                .accessibilityIdentifier("server")
+                        }
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Токен демо-сессии").font(.subheadline.weight(.semibold))
+                            SecureField("", text: $fields.token, prompt: Text("Вставьте токен").foregroundStyle(theme.textSecondary))
+                                .focused($focus, equals: .token)
+                                .accessibilityLabel("Токен демо-сессии")
+                                .accessibilityIdentifier("token")
+                            Text("Токен обязателен для подключения.")
+                                .font(.footnote).foregroundStyle(theme.textSecondary)
+                        }
+                    }
+                    .padding(16)
+                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 22))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Общий диалог").font(.subheadline.weight(.semibold))
+                        TextField("conversationId", text: $fields.conversationID)
+                            .accessibilityIdentifier("dialog")
+                        Text("Введите ID с сайта или оставьте поле пустым для нового диалога.")
+                            .font(.footnote).foregroundStyle(theme.textSecondary)
+                    }
+                    .padding(16)
+                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 22))
+
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(theme.error)
+                            .accessibilityIdentifier("connectionError")
+                            .transition(.opacity)
+                    }
+
+                    Button(action: connect) {
+                        HStack(spacing: 8) {
+                            if connecting { ProgressView().tint(theme.textInverse) }
+                            Text(connecting ? "Подключаемся…" : "Подключиться")
+                        }
+                    }
+                    .buttonStyle(PrimaryButton())
+                    .disabled(connecting)
+                    .accessibilityIdentifier("connectDemo")
                 }
-                Section {
-                    TextField("conversationId", text: $fields.conversationID)
-                        .accessibilityIdentifier("dialog")
-                        .foregroundStyle(theme.text)
-                } header: { Text("Общий диалог") } footer: {
-                    Text("Введите ID с сайта. Пусто — диалог создаст сервер.")
-                }
-                if let error { Text(error).foregroundStyle(.red) }
-                Button("Подключиться") {
-                    do { try model.connect(fields); dismiss() }
-                    catch { self.error = APIError.settings.notice }
-                }.disabled(model.working).tint(theme.accent)
+                .padding(20)
+                .foregroundStyle(theme.text)
+                .tint(theme.accent)
             }
-            .scrollContentBackground(.hidden)
-            .background(theme.bg)
+            .background(theme.bg.ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
             .autocorrectionDisabled().textInputAutocapitalization(.never)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: error)
             .navigationTitle("Настройки демо")
-            .toolbar { Button("Закрыть") { dismiss() }.foregroundStyle(theme.accent) }
+            .toolbar { Button("Закрыть") { dismiss() }.disabled(connecting).foregroundStyle(theme.accent) }
+        }
+        .interactiveDismissDisabled(connecting)
+    }
+
+    private func connect() {
+        guard !connecting else { return }
+        let candidate = DemoSettings(
+            address: fields.address.trimmingCharacters(in: .whitespacesAndNewlines),
+            conversationID: fields.conversationID.trimmingCharacters(in: .whitespacesAndNewlines),
+            token: fields.token.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+
+        guard candidate.url != nil else {
+            error = "Введите полный адрес демо-сервера, включая http:// или https://."
+            focus = .address
+            return
+        }
+        guard !candidate.token.isEmpty else {
+            error = "Вставьте токен демо-сессии."
+            focus = .token
+            return
+        }
+        focus = nil
+        error = nil
+        connecting = true
+        Task {
+            defer { connecting = false }
+            do {
+                try await model.connect(candidate)
+                dismiss()
+            } catch let failure as APIError {
+                self.error = failure.notice
+            } catch {
+                self.error = "Не удалось подключиться к демо-серверу."
+            }
         }
     }
 }

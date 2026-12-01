@@ -17,7 +17,7 @@ struct FeedbackView: View {
                 Button("Подключить демо-сессию", action: openSettings)
                     .font(.subheadline).tint(theme.accent)
             case .loading:
-                ProgressView("Обновление диалога…").font(.caption).tint(theme.accent)
+                ProgressView(model.sendingMessage ? "Буби готовит ответ…" : "Обновление диалога…").font(.caption).tint(theme.accent)
             case let .failed(text):
                 if !model.offline || text != APIError.offline.notice {
                     Text(text).font(.subheadline).foregroundStyle(theme.textSecondary)

@@ -65,7 +65,7 @@ struct OrbView: View {
             }
             .overlay(alignment: .bottom) {
                 Ellipse()
-                    .fill(Theme.mint.opacity(0.22))
+                    .fill(heroGlow.opacity(0.22))
                     .frame(width: diameter * 0.65, height: diameter * 0.16)
                     .blur(radius: 10)
                     .offset(y: diameter * 0.035)
@@ -154,5 +154,165 @@ struct OrbView: View {
             }
             .frame(width: diameter, height: diameter)
             .shadow(color: orbGreen.opacity(0.13), radius: 14, y: 7)
+    }
+}
+
+// MARK: - Start screen orb
+struct StartOrbView: View {
+    let diameter: CGFloat
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.mascotPressed) private var reactsToPress
+    @Environment(\.mascotMotionEnabled) private var motionEnabled
+    @State private var floating = false
+    @State private var blinking = false
+    var animated = true
+
+    private var palette: Theme.HomePalette { Theme.homePalette(for: colorScheme) }
+    private var animates: Bool { animated && motionEnabled && !reduceMotion && scenePhase == .active }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(palette.orbGlow.opacity(0.20))
+                .frame(width: diameter * 1.28, height: diameter * 1.28)
+                .blur(radius: 22)
+
+            ForEach(0..<3, id: \.self) { index in
+                let size = diameter * (1.25 + 0.22 * CGFloat(index))
+                Circle()
+                    .strokeBorder(palette.ring, lineWidth: 0.8)
+                    .frame(width: size, height: size)
+                    .scaleEffect(floating ? 1.08 : 0.91)
+                    .opacity(floating ? 0.10 : 0.26)
+                    .animation(animates ? .easeInOut(duration: 2.4 + Double(index) * 0.35)
+                        .repeatForever(autoreverses: true) : nil, value: floating)
+            }
+
+            ZStack {
+                sphere
+                appMark
+            }
+            .scaleEffect(reactsToPress && !reduceMotion ? 0.94 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.74), value: reactsToPress)
+            .offset(y: floating ? -5 : 2)
+            .animation(animates ? .easeInOut(duration: 2.4).repeatForever(autoreverses: true) : nil,
+                       value: floating)
+        }
+        .frame(width: diameter * 1.95, height: diameter * 1.95)
+        .accessibilityHidden(true)
+        .task(id: animates) {
+            floating = animates
+            blinking = false
+            guard animates else { return }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(4))
+                    withAnimation(.easeOut(duration: 0.09)) { blinking = true }
+                    try await Task.sleep(for: .milliseconds(95))
+                    withAnimation(.easeOut(duration: 0.12)) { blinking = false }
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    private var sphere: some View {
+        Circle()
+            .fill(
+                RadialGradient(
+                    stops: [
+                        .init(color: Color(red: 193/255, green: 255/255, blue: 218/255), location: 0),
+                        .init(color: Color(red: 92/255, green: 232/255, blue: 153/255), location: 0.22),
+                        .init(color: palette.orbGlow, location: 0.48),
+                        .init(color: Color(red: 8/255, green: 118/255, blue: 68/255), location: 0.78),
+                        .init(color: Color(red: 3/255, green: 57/255, blue: 36/255), location: 1)
+                    ],
+                    center: UnitPoint(x: 0.29, y: 0.18),
+                    startRadius: 0,
+                    endRadius: diameter * 0.90
+                )
+            )
+            .overlay {
+                Circle().fill(
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(colorScheme == .dark ? 0.42 : 0.28)],
+                        startPoint: .center,
+                        endPoint: .bottom
+                    )
+                )
+            }
+            .overlay(alignment: .topLeading) {
+                Ellipse()
+                    .fill(.white.opacity(0.42))
+                    .frame(width: diameter * 0.54, height: diameter * 0.22)
+                    .rotationEffect(.degrees(-34))
+                    .blur(radius: 9)
+                    .offset(x: diameter * 0.08, y: diameter * 0.14)
+
+                Ellipse()
+                    .fill(.white.opacity(0.92))
+                    .frame(width: diameter * 0.24, height: diameter * 0.085)
+                    .rotationEffect(.degrees(-34))
+                    .blur(radius: 0.8)
+                    .offset(x: diameter * 0.15, y: diameter * 0.14)
+            }
+            .clipShape(Circle())
+            .overlay {
+                Circle().strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.68), palette.ring.opacity(0.16)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+            }
+            .frame(width: diameter, height: diameter)
+            .shadow(color: palette.orbGlow.opacity(0.48), radius: 30)
+            .shadow(color: .black.opacity(0.28), radius: 18, y: 12)
+    }
+
+    private var appMark: some View {
+        HStack(spacing: diameter * 0.09) {
+            ForEach(0..<2, id: \.self) { _ in
+                Capsule().frame(width: diameter * 0.08, height: diameter * 0.27)
+            }
+        }
+        .foregroundStyle(.white)
+        .scaleEffect(x: 1, y: !reduceMotion && (reactsToPress || blinking) ? 0.24 : 1)
+        .offset(y: -diameter * 0.03)
+    }
+}
+
+private struct MascotMotionEnabledKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var mascotMotionEnabled: Bool {
+        get { self[MascotMotionEnabledKey.self] }
+        set { self[MascotMotionEnabledKey.self] = newValue }
+    }
+}
+
+
+private struct MascotPressedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var mascotPressed: Bool {
+        get { self[MascotPressedKey.self] }
+        set { self[MascotPressedKey.self] = newValue }
+    }
+}
+
+struct MascotButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.environment(\.mascotPressed, configuration.isPressed)
     }
 }

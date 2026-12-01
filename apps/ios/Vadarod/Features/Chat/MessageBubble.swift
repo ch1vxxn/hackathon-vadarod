@@ -3,6 +3,9 @@ import SwiftUI
 struct MessageBubble: View {
     @State private var showsTrace = false
     let message: Message
+    var workspaceCard = false
+    var api: APIClient?
+    var retry: (() -> Void)?
     @Environment(\.theme) var theme
     private var isUser: Bool { message.role == "user" }
 
@@ -28,6 +31,9 @@ struct MessageBubble: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.amount + " " + item.currency).font(.headline).foregroundStyle(theme.accent)
                             Text(item.purpose).font(.subheadline).foregroundStyle(theme.text)
+                            if workspaceCard {
+                                Text("Документ № \(item.documentId)").font(.caption).foregroundStyle(theme.textSecondary)
+                            }
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
@@ -47,20 +53,42 @@ struct MessageBubble: View {
                     Text(draft.amount + " " + draft.currency).font(.title2.bold()).foregroundStyle(theme.text)
                     field("Получатель", draft.recipientName)
                     field("Назначение", draft.purpose)
+                    if workspaceCard {
+                        field("Счёт списания", draft.payerAccount)
+                        field("Счёт получателя", draft.recipientAccount)
+                        field("Комиссия", draft.commission.map { $0 + " " + draft.currency } ?? "Неизвестна")
+                    }
                 }
 
-            case let .forecast(f):
-                VStack(alignment: .leading, spacing: 6) {
-                    Label("Прогноз", systemImage: "chart.line.uptrend.xyaxis").font(.headline).foregroundStyle(theme.accent)
-                    Text("Остаток: " + f.balance + " " + f.currency).font(.subheadline)
-                    ForEach(Array(f.items.prefix(3).enumerated()), id: \.offset) { _, item in
-                        HStack {
-                            Text(item.date).font(.caption).foregroundStyle(theme.textSecondary)
-                            Spacer()
-                            Text(item.amount).font(.subheadline).foregroundStyle(theme.text)
+            case let .forecast(forecast):
+                forecastDetails(forecast)
+
+            case let .legal(answer):
+                Text("Актуально на " + answer.asOf).font(.caption).foregroundStyle(theme.textSecondary)
+                ForEach(Array(answer.claims.enumerated()), id: \.offset) { _, claim in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(claim.text).foregroundStyle(theme.text)
+                        ForEach(answer.citations.filter { claim.sourceIds.contains($0.id) }, id: \.id) { source in
+                            if let url = URL(string: source.url), ["https", "http"].contains(url.scheme) {
+                                Link(source.title + " · " + source.locator, destination: url)
+                                    .font(.footnote).foregroundStyle(theme.accent)
+                            }
+                            if !source.excerpt.isEmpty {
+                                Text(source.excerpt).font(.caption).foregroundStyle(theme.textSecondary)
+                            }
                         }
                     }
                 }
+                if let forecast = answer.forecast { forecastDetails(forecast) }
+
+            case let .status(status):
+                if let documentId = status.documentId {
+                    Text("Документ № \(documentId)").font(.subheadline).foregroundStyle(theme.textSecondary)
+                }
+
+            case let .explanation(explanation):
+                if !explanation.sources.isEmpty { field("Источники", explanation.sources.joined(separator: "\n")) }
+                if !explanation.assumptions.isEmpty { field("Допущения", explanation.assumptions.joined(separator: "\n")) }
 
             case let .clarification(missing):
                 Label("Уточнение: " + missing.joined(separator: ", "), systemImage: "questionmark.circle")
@@ -73,27 +101,50 @@ struct MessageBubble: View {
             default: EmptyView()
             }
 
-            // Draft confirm inline
-            if case .draft = message.payload, message.allowedActions.contains("confirm") {
-                Button("Подтвердить") { }
-                    .buttonStyle(PrimaryButton())
-                    .padding(.top, 4)
+            if let retry {
+                Button("Повторить запрос", action: retry)
+                    .buttonStyle(SecondaryButton())
             }
-
-            // Trace
-            if !isUser, let trace = message.traceId, !trace.isEmpty {
-                Button("trace " + String(trace.prefix(8))) { showsTrace = true }
-                    .font(.caption.monospaced()).foregroundStyle(theme.textTertiary)
+            if api != nil, message.traceId != nil, message.allowedActions.contains("explain") {
+                Button("Почему?") { showsTrace = true }
+                    .buttonStyle(PressFeedbackStyle())
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.accent)
             }
         }
-        .sheet(isPresented: $showsTrace) { TraceSheet(message: message) }
+        .sheet(isPresented: $showsTrace) {
+            if let api, let trace = message.traceId { TraceSheet(traceID: trace, api: api) }
+        }
         .padding(16)
         .background(isUser ? theme.accentSoft : theme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(theme.divider, lineWidth: isUser ? 0 : 1))
-        .padding(isUser ? .leading : .trailing, 22)
+        .padding(isUser ? .leading : .trailing, workspaceCard ? 0 : 22)
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
         .textSelection(.enabled)
+    }
+
+    private func forecastDetails(_ forecast: Forecast) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Прогноз до " + forecast.until, systemImage: "chart.line.uptrend.xyaxis")
+                .font(.headline).foregroundStyle(theme.accent)
+            field("Текущий баланс", forecast.balance + " " + forecast.currency)
+            field("Ожидаемый остаток", forecast.remaining + " " + forecast.currency)
+            if let deficit = forecast.firstDeficit {
+                field("Первый дефицит · " + deficit.date, deficit.amount + " " + forecast.currency)
+            }
+            ForEach(Array(forecast.items.enumerated()), id: \.offset) { _, item in
+                let label = (item.estimated == true ? "Оценка · " : "") + (item.label ?? "Расход")
+                field(item.date + " · " + label, item.amount + " " + forecast.currency)
+            }
+            field("Комиссия", forecast.commission.map { $0 + " " + forecast.currency } ?? "Неизвестна")
+            if let expenses = forecast.unknownExpenses, !expenses.isEmpty {
+                field("Неучтённые расходы", expenses.joined(separator: "\n"))
+            }
+            if let income = forecast.incomeScenario {
+                field("Остаток с поступлениями", income.remaining + " " + forecast.currency)
+            }
+        }
     }
 
     private func field(_ title: String, _ value: String) -> some View {

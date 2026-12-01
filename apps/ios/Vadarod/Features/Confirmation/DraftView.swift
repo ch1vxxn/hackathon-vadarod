@@ -25,6 +25,12 @@ struct DraftView: View {
                             field("IBAN получателя", draft.recipientAccount)
                             field("Счёт плательщика", draft.payerAccount)
                             field("Комиссия", draft.commission.map { $0 + " " + draft.currency } ?? "Неизвестна")
+                            if let balance = draft.availableBalance {
+                                field("Проверенный остаток", balance + " " + draft.currency)
+                            }
+                            if let document = draft.sourceDocumentId {
+                                field("Исходный документ", String(document))
+                            }
                             field("ID", draft.draftId)
                             field("Версия", String(draft.version))
                         }
@@ -63,6 +69,6 @@ struct DraftView: View {
                     .buttonStyle(SecondaryButton())
             }
         }
-        .disabled(!model.ready)
+        .disabled(!model.ready || model.working)
     }
 }

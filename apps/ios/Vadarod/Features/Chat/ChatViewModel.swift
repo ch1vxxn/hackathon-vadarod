@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import SwiftData
-import OSLog
 import Network
 
 struct ChatSession: Codable, Identifiable, Equatable {
@@ -21,16 +20,18 @@ final class ChatViewModel {
     var notice: String?
     private var context: ModelContext?
     private var pendingMessage: APIClient.Outgoing?
-    private var pendingDecision: (id: String, body: APIClient.Decision)?
     private var busy = false
+    private var isConnecting = false
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
     private var needsRefresh = false
     private var pathMonitor: NWPathMonitor?
     private(set) var offline = false
+    private(set) var sendingMessage = false
     private(set) var sessions: [ChatSession] = []
     private static let sessionsKey = "chatSessions.v1"
     var ready: Bool { !offline && (state == .content || state == .empty) }
     var hasPendingMessage: Bool { pendingMessage != nil }
-    var working: Bool { busy }
+    var working: Bool { busy || isConnecting }
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.sessionsKey) {
@@ -59,6 +60,7 @@ final class ChatViewModel {
     }
 
     func newChat() {
+        guard !working else { return }
         rememberCurrentChat()
         settings.conversationID = ""
         try? settings.save()
@@ -71,9 +73,11 @@ final class ChatViewModel {
     }
 
     func openSession(_ id: String) {
+        guard !working else { return }
         if id == settings.conversationID, conversation != nil { return }
         rememberCurrentChat()
         settings.conversationID = id
+        pendingMessage = nil
         try? settings.save()
         conversation = nil
         input = ""
@@ -94,43 +98,82 @@ final class ChatViewModel {
         pathMonitor = monitor
     }
 
-    func connect(_ newSettings: DemoSettings) throws {
-        guard !busy, newSettings.url != nil, !newSettings.token.isEmpty else { throw APIError.settings }
-        try newSettings.save()
-        settings = newSettings
-        conversation = nil
+    func connect(_ candidate: DemoSettings) async throws {
+        guard candidate.url != nil, !candidate.token.isEmpty else { throw APIError.settings }
+        guard !isConnecting, !busy || refreshTask != nil else { throw APIError.operationInProgress }
+        isConnecting = true
+        needsRefresh = false
+        defer { isConnecting = false }
+
+        if let refreshTask {
+            refreshTask.cancel()
+            await refreshTask.value
+        }
+
+        var verified = candidate
+        let api = APIClient(settings: verified)
+        if verified.conversationID.isEmpty {
+            let created = try await api.request(["conversations"], body: Data("{}".utf8))
+            verified.conversationID = try created.decode(APIClient.NewConversation.self).conversationId
+        }
+        let (fresh, result) = try await loadConversation(using: verified)
+        try verified.save()
+        settings = verified
         input = ""
         pendingMessage = nil
-        pendingDecision = nil
-        simulation = false
         notice = nil
-        state = .setup
-        refresh()
+        applyConversation(fresh, result: result)
     }
 
     func refresh() {
+        guard !isConnecting else { return }
         guard !settings.token.isEmpty, settings.url != nil else { state = .setup; return }
         guard !busy else { needsRefresh = true; return }
-        run { try await self.readConversation() }
+        run(isRefresh: true) { try await self.readConversation() }
     }
 
     private func readConversation() async throws {
         let api = APIClient(settings: settings)
         if settings.conversationID.isEmpty {
             let reply = try await api.request(["conversations"], body: Data("{}".utf8))
+            try Task.checkCancellation()
             settings.conversationID = try reply.decode(APIClient.NewConversation.self).conversationId
             try settings.save()
         }
-        let result = try await api.request(["conversations", settings.conversationID])
-        let fresh = try result.decode(Conversation.self)
-        guard fresh.conversationId == settings.conversationID else { throw APIError.decoding }
+        let (fresh, result) = try await loadConversation(using: settings)
+        try Task.checkCancellation()
+        applyConversation(fresh, result: result)
+    }
+
+    private func loadConversation(using session: DemoSettings) async throws -> (Conversation, APIClient.Reply) {
+        let result = try await APIClient(settings: session).request(["conversations", session.conversationID])
+        try Task.checkCancellation()
+        let fresh = try await Task.detached(priority: .userInitiated) {
+            try result.decode(Conversation.self)
+        }.value
+        try Task.checkCancellation()
+        guard fresh.conversationId.caseInsensitiveCompare(session.conversationID) == .orderedSame else { throw APIError.decoding }
+        return (fresh, result)
+    }
+
+    private func applyConversation(_ fresh: Conversation, result: APIClient.Reply) {
+        if settings.conversationID != fresh.conversationId {
+            settings.conversationID = fresh.conversationId
+            try? settings.save()
+        }
         conversation = fresh
         simulation = result.simulation
         state = fresh.messages.isEmpty ? .empty : .content
         rememberCurrentChat()
-        if let saved = cache() { saved.bytes = result.bytes }
-        else { context?.insert(HistoryCache(key: settings.cacheKey, bytes: result.bytes)) }
-        try? context?.save()
+        if let saved = cache() {
+            if saved.bytes != result.bytes {
+                saved.bytes = result.bytes
+                try? context?.save()
+            }
+        } else {
+            context?.insert(HistoryCache(key: settings.cacheKey, bytes: result.bytes))
+            try? context?.save()
+        }
     }
 
     private func cache() -> HistoryCache? {
@@ -138,12 +181,28 @@ final class ChatViewModel {
         return try? context?.fetch(FetchDescriptor<HistoryCache>(predicate: #Predicate { $0.key == key })).first
     }
 
-    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
+    private func run(isRefresh: Bool = false, _ operation: @escaping @MainActor () async throws -> Void) {
+        let previousState = state
         busy = true
         state = .loading
-        Task {
-            do { try await operation() }
-            catch {
+        let task = Task {
+            defer {
+                if isRefresh { refreshTask = nil }
+                busy = false
+                if needsRefresh {
+                    needsRefresh = false
+                    refresh()
+                }
+            }
+
+            do {
+                try Task.checkCancellation()
+                try await operation()
+            } catch {
+                if Task.isCancelled {
+                    state = previousState
+                    return
+                }
                 let error = error as? APIError ?? .decoding
                 switch error {
                 case .unauthorized, .notFound:
@@ -157,64 +216,161 @@ final class ChatViewModel {
                 }
                 state = .failed(error.notice)
             }
-            busy = false
-            if needsRefresh { needsRefresh = false; refresh() }
         }
+        if isRefresh { refreshTask = task }
+    }
+
+    private enum PaymentAttempt: Codable, Sendable {
+        case button(APIClient.Decision)
+        case text(APIClient.Outgoing)
+    }
+
+    private func paymentKey(_ ref: APIClient.DraftRef) -> String {
+        "paymentAttempt." + settings.cacheKey + "." + ref.draftId + "." + String(ref.version)
+    }
+
+    private func savedPayment(_ ref: APIClient.DraftRef) -> PaymentAttempt? {
+        guard let data = UserDefaults.standard.data(forKey: paymentKey(ref)) else { return nil }
+        return try? JSONDecoder().decode(PaymentAttempt.self, from: data)
+    }
+
+    private func savePayment(_ attempt: PaymentAttempt, ref: APIClient.DraftRef) {
+        guard let data = try? JSONEncoder().encode(attempt) else { return }
+        UserDefaults.standard.set(data, forKey: paymentKey(ref))
     }
 
     func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, ready, !text.isEmpty else { return }
-        let body = pendingMessage.flatMap { $0.text == text ? $0 : nil } ?? APIClient.Outgoing(clientMessageId: UUID(), text: text)
+        guard !working, ready, !text.isEmpty else { return }
+        let ref = APIClient.DraftRef.forReply(text, draft: conversation?.activeDraft)
+        if let ref, let previous = savedPayment(ref) {
+            if case let .text(body) = previous, body.text == text {
+                submit(body)
+            } else {
+                notice = "Сначала повторите исходное решение по этому черновику."
+            }
+            return
+        }
+        let body = pendingMessage.flatMap { $0.text == text ? $0 : nil }
+            ?? APIClient.Outgoing(clientMessageId: UUID(), text: text, draftRef: ref)
         submit(body)
     }
 
     func retry() {
-        guard !busy, !offline else { return }
+        guard !working, !offline else { return }
         if let pendingMessage { submit(pendingMessage) }
         else { refresh() }
     }
 
+    func retryBankRead() {
+        guard !working, ready, input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        input = "Повтори запрос"
+        send()
+    }
+
     private func submit(_ body: APIClient.Outgoing) {
+        if let ref = body.draftRef { savePayment(.text(body), ref: ref) }
         pendingMessage = body
         notice = nil
+        sendingMessage = true
         run {
+            defer { self.sendingMessage = false }
             do {
-                let reply = try await APIClient(settings: self.settings).request(["conversations", self.settings.conversationID, "messages"], body: JSONEncoder().encode(body))
-                _ = try reply.decode(Message.self)
+                let message = try await self.sendRequest(body)
+                if let ref = body.draftRef {
+                    if case .clarification = message.payload { self.clearPayment(ref) }
+                    else { self.finishPayment(message, ref: ref) }
+                }
                 if self.input.trimmingCharacters(in: .whitespacesAndNewlines) == body.text { self.input = "" }
-            } catch let error as APIError {
-                guard case .server(409, _) = error else { throw error }
-                self.notice = error.notice
+            } catch APIError.server(409, let text) {
+                if let ref = body.draftRef { self.clearPayment(ref) }
+                self.notice = APIError.server(409, text).notice
             }
             self.pendingMessage = nil
             try await self.readConversation()
         }
     }
 
+    private func sendRequest(_ body: APIClient.Outgoing) async throws -> Message {
+        try await APIClient(settings: settings).request(
+            ["conversations", settings.conversationID, "messages"],
+            body: JSONEncoder().encode(body)
+        ).decode(Message.self)
+    }
+
+    private func clearPayment(_ ref: APIClient.DraftRef) {
+        UserDefaults.standard.removeObject(forKey: paymentKey(ref))
+    }
+
+    private func finishPayment(_ message: Message, ref: APIClient.DraftRef) {
+        if case let .status(status) = message.payload, status.status != "processing" {
+            clearPayment(ref)
+        }
+    }
+
     func decide(_ decision: String, on draft: Draft) {
-        guard !busy, ready, conversation?.activeDraft == draft,
-              conversation?.actions(for: draft).contains(decision) == true else { return }
-        let previous = pendingDecision
-        let same = previous?.id == draft.draftId && previous?.body.version == draft.version && previous?.body.decision == decision
-        let body = (same ? previous?.body : nil) ?? APIClient.Decision(actionId: UUID(), version: draft.version, decision: decision)
-        pendingDecision = (draft.draftId, body)
+        guard !working, ready,
+              let active = conversation?.activeDraft, active.draftId == draft.draftId,
+              active.version == draft.version,
+              conversation?.actions(for: active).contains(decision) == true else { return }
+        let ref = APIClient.DraftRef(draftId: draft.draftId, version: draft.version)
+        if let attempt = savedPayment(ref) {
+            guard case let .button(body) = attempt, body.decision == decision else {
+                notice = "Сначала повторите исходное решение по этому черновику."
+                return
+            }
+            performPayment(attempt, ref: ref, checking: nil)
+        } else {
+            let attempt = PaymentAttempt.button(.init(actionId: UUID(), version: ref.version, decision: decision))
+            performPayment(attempt, ref: ref, checking: nil)
+        }
+    }
+
+    func retryPayment(_ message: Message) {
+        guard !working, !offline, message.allowedActions.contains("retry"),
+              case let .status(status) = message.payload, status.status == "processing",
+              let version = status.version else { return }
+        let ref = APIClient.DraftRef(draftId: status.draftId, version: version)
+        guard let attempt = savedPayment(ref) else {
+            notice = "Повторите решение на устройстве, с которого отправили платёж."
+            return
+        }
+        performPayment(attempt, ref: ref, checking: message.id)
+    }
+
+    private func performPayment(_ attempt: PaymentAttempt, ref: APIClient.DraftRef, checking messageID: String?) {
+        savePayment(attempt, ref: ref)
         notice = nil
         run {
-            do {
-                let reply = try await APIClient(settings: self.settings).request(["drafts", draft.draftId, "decision"], body: JSONEncoder().encode(body))
-                let message = try reply.decode(Message.self)
-                self.notice = message.text
-                self.pendingDecision = nil
-                if decision == "confirm", case let .status(status) = message.payload {
-                    Logger(subsystem: "com.vadarod.bubi", category: "Confirmation").info("event=confirmed documentId=\(status.documentId.map(String.init) ?? "—", privacy: .private) confirmedAt=\(Date().ISO8601Format(), privacy: .public)")
+            if let messageID {
+                try await self.readConversation()
+                guard let latest = self.conversation?.messages.first(where: { $0.id == messageID }),
+                      case let .status(status) = latest.payload else {
+                    self.notice = "Последний статус платежа недоступен. Обновите диалог."
+                    return
                 }
+                guard status.status == "processing" else {
+                    self.clearPayment(ref)
+                    return
+                }
+            }
+
+            do {
+                let reply: Message
+                switch attempt {
+                case let .button(body):
+                    reply = try await APIClient(settings: self.settings).request(
+                        ["drafts", ref.draftId, "decision"], body: JSONEncoder().encode(body)
+                    ).decode(Message.self)
+                case let .text(body):
+                    reply = try await self.sendRequest(body)
+                    self.pendingMessage = nil
+                }
+                self.finishPayment(reply, ref: ref)
+                self.notice = reply.text
             } catch APIError.server(409, let text) {
-                self.pendingDecision = nil
-                self.notice = text ?? "Черновик изменился. Проверьте реквизиты ещё раз."
-            } catch {
-                self.notice = "Решение требует сверки. Обновите диалог перед повтором."
-                throw error
+                self.clearPayment(ref)
+                self.notice = text ?? "Черновик изменился. Проверьте актуальные реквизиты."
             }
             try await self.readConversation()
         }

@@ -36,6 +36,56 @@ enum Theme {
         }
     }
 
+    // MARK: - Start screen palette
+    struct HomePalette {
+        let backgroundTop: Color
+        let backgroundBottom: Color
+        let text: Color
+        let textSecondary: Color
+        let accent: Color
+        let onAccent: Color
+        let orbGlow: Color
+        let ring: Color
+        let glassTint: Color
+        let glassFallback: Color
+        let glassBorder: Color
+    }
+
+    static func homePalette(for scheme: ColorScheme) -> HomePalette {
+        switch scheme {
+        case .dark: return darkHomePalette
+        default: return lightHomePalette
+        }
+    }
+
+    private static let lightHomePalette = HomePalette(
+        backgroundTop: Color(red: 247/255, green: 253/255, blue: 249/255),
+        backgroundBottom: Color(red: 219/255, green: 245/255, blue: 230/255),
+        text: Color(red: 19/255, green: 48/255, blue: 36/255),
+        textSecondary: Color(red: 56/255, green: 85/255, blue: 72/255),
+        accent: Color(red: 7/255, green: 98/255, blue: 62/255),
+        onAccent: .white,
+        orbGlow: Color(red: 62/255, green: 224/255, blue: 139/255),
+        ring: Color(red: 30/255, green: 129/255, blue: 85/255),
+        glassTint: Color(red: 174/255, green: 229/255, blue: 198/255).opacity(0.38),
+        glassFallback: Color(red: 239/255, green: 250/255, blue: 244/255),
+        glassBorder: Color(red: 44/255, green: 129/255, blue: 92/255).opacity(0.28)
+    )
+
+    private static let darkHomePalette = HomePalette(
+        backgroundTop: Color(red: 2/255, green: 25/255, blue: 18/255),
+        backgroundBottom: Color(red: 4/255, green: 70/255, blue: 45/255),
+        text: .white,
+        textSecondary: Color.white.opacity(0.84),
+        accent: Color(red: 137/255, green: 237/255, blue: 185/255),
+        onAccent: Color(red: 3/255, green: 37/255, blue: 24/255),
+        orbGlow: Color(red: 42/255, green: 196/255, blue: 120/255),
+        ring: Color(red: 116/255, green: 224/255, blue: 170/255),
+        glassTint: Color(red: 25/255, green: 111/255, blue: 74/255).opacity(0.32),
+        glassFallback: Color(red: 6/255, green: 60/255, blue: 40/255),
+        glassBorder: Color.white.opacity(0.20)
+    )
+
     // MARK: Light (Banking Emerald)
     private static let lightPalette = Palette(
         bg: Color(red: 246/255, green: 250/255, blue: 248/255),       // #F6FAF8
@@ -75,6 +125,30 @@ enum Theme {
         error: Color(red: 255/255, green: 100/255, blue: 100/255),
         success: Color(red: 80/255, green: 230/255, blue: 150/255)
     )
+}
+
+// MARK: - Shared start-style background
+struct HomeBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: Theme.HomePalette { Theme.homePalette(for: colorScheme) }
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [palette.backgroundTop, palette.backgroundBottom],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            RadialGradient(
+                colors: [palette.orbGlow.opacity(0.20), .clear],
+                center: UnitPoint(x: 0.50, y: 0.28),
+                startRadius: 20,
+                endRadius: 460
+            )
+        }
+        .ignoresSafeArea()
+    }
 }
 
 // MARK: - Environment key for theme
@@ -128,9 +202,48 @@ extension View {
     }
 }
 
+// MARK: - Liquid Glass surface with an opaque accessibility fallback
+struct LiquidGlassSurface: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    let radius: CGFloat
+    let tint: Color
+    let fallback: Color
+    let border: Color
+    let interactive: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), !reduceTransparency {
+            content
+                .glassEffect(.regular.tint(tint).interactive(interactive), in: .rect(cornerRadius: radius))
+        } else {
+            content
+                .background(fallback, in: .rect(cornerRadius: radius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius)
+                        .stroke(border, lineWidth: 1)
+                }
+        }
+    }
+}
+
+extension View {
+    func liquidGlass(
+        radius: CGFloat = 20,
+        tint: Color,
+        fallback: Color,
+        border: Color,
+        interactive: Bool = false
+    ) -> some View {
+        modifier(LiquidGlassSurface(radius: radius, tint: tint, fallback: fallback, border: border, interactive: interactive))
+    }
+}
+
 // MARK: - Primary Button Style
 struct PrimaryButton: ButtonStyle {
     @Environment(\.theme) var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 15, weight: .semibold))
@@ -140,14 +253,16 @@ struct PrimaryButton: ButtonStyle {
             .background(theme.accent)
             .foregroundColor(theme.textInverse)
             .clipShape(Capsule())
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.83 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
 // MARK: - Secondary Button Style
 struct SecondaryButton: ButtonStyle {
     @Environment(\.theme) var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 15, weight: .semibold))
@@ -158,7 +273,19 @@ struct SecondaryButton: ButtonStyle {
             .foregroundColor(theme.text)
             .clipShape(Capsule())
             .overlay(Capsule().stroke(theme.glassBorder, lineWidth: 1))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.83 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+struct PressFeedbackStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
     }
 }

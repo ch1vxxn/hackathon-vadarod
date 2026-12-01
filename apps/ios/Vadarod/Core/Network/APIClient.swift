@@ -1,17 +1,20 @@
 import Foundation
 
 enum APIError: Error {
-    case settings, decoding, network, offline, timeout, unauthorized, notFound, server(Int, String?)
+    case settings, operationInProgress, decoding, network, offline, timeout, insecureConnection, unauthorized, notFound, server(Int, String?)
 
     var notice: String {
         switch self {
         case .settings: "Проверьте адрес демо-сервера и токен в настройках."
+        case .operationInProgress: "Дождитесь завершения отправки или операции с черновиком и повторите подключение."
         case .unauthorized: "Демо-сессия истекла. Обновите токен в настройках."
         case .notFound: "Диалог или черновик недоступен. Проверьте сессию и ID."
         case .decoding: "Сервер вернул ответ, который не удалось прочитать."
         case .network: "Связь прервалась. Проверьте подключение и повторите."
         case .offline: "Нет сети. Проверьте подключение."
-        case .timeout, .server(500...599, _): "Сервер не ответил."
+        case .insecureConnection: "iOS заблокировала HTTP-подключение к этому адресу. Проверьте адрес демо-сервера или используйте HTTPS."
+        case .timeout: "Сервер не ответил вовремя."
+        case let .server(500...599, text): text ?? "Сервер временно недоступен."
         case let .server(409, text): text ?? "Этот clientMessageId уже использован с другими параметрами."
         case let .server(_, text): text ?? "Сервер не смог обработать запрос."
         }
@@ -21,7 +24,7 @@ enum APIError: Error {
 struct APIClient: Sendable {
     let settings: DemoSettings
 
-    struct Reply {
+    struct Reply: Sendable {
         let bytes: Data
         let simulation: Bool
         func decode<T: Decodable>(_ type: T.Type) throws -> T {
@@ -29,8 +32,47 @@ struct APIClient: Sendable {
         }
     }
     struct NewConversation: Decodable { let conversationId: String }
-    struct Outgoing: Encodable { let clientMessageId: UUID; let text: String; let channel = "IOS" }
-    struct Decision: Encodable { let actionId: UUID; let version: Int; let decision: String; let channel = "IOS" }
+    struct DraftRef: Codable, Equatable, Sendable {
+        let draftId: String
+        let version: Int
+
+        static func forReply(_ text: String, draft: Draft?) -> Self? {
+            guard let draft, draft.status == nil || draft.status == "pending_confirmation" else { return nil }
+            let command = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized = command.replacingOccurrences(of: "[.!]+$", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let commands = ["да", "да, подтверждаю", "подтверждаю", "нет", "нет, отменяю"]
+            guard commands.contains(normalized) else { return nil }
+            return Self(draftId: draft.draftId, version: draft.version)
+        }
+    }
+
+    struct Outgoing: Codable, Sendable {
+        let clientMessageId: UUID
+        let text: String
+        let draftRef: DraftRef?
+        private(set) var channel = "IOS"
+        private(set) var inputMode = "text"
+
+        init(clientMessageId: UUID, text: String, draftRef: DraftRef?) {
+            self.clientMessageId = clientMessageId
+            self.text = text
+            self.draftRef = draftRef
+        }
+    }
+
+    struct Decision: Codable, Sendable {
+        let actionId: UUID
+        let version: Int
+        let decision: String
+        private(set) var channel = "IOS"
+
+        init(actionId: UUID, version: Int, decision: String) {
+            self.actionId = actionId
+            self.version = version
+            self.decision = decision
+        }
+    }
 
     func request(_ path: [String], body: Data? = nil) async throws -> Reply {
         guard let base = settings.url, !settings.token.isEmpty else { throw APIError.settings }
@@ -44,7 +86,7 @@ struct APIClient: Sendable {
         let prefix = components.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         components.percentEncodedPath = "/" + ([prefix].filter { !$0.isEmpty } + segments).joined(separator: "/")
         guard let url = components.url else { throw APIError.settings }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: body == nil ? 15 : 45)
         request.httpMethod = body == nil ? "GET" : "POST"
         request.httpBody = body
         request.setValue("Bearer " + settings.token, forHTTPHeaderField: "Authorization")
@@ -53,6 +95,7 @@ struct APIClient: Sendable {
         let bytes: Data
         let response: URLResponse
         do { (bytes, response) = try await URLSession.shared.data(for: request) }
+        catch let error as URLError where error.code == .appTransportSecurityRequiresSecureConnection { throw APIError.insecureConnection }
         catch let error as URLError where error.code == .timedOut { throw APIError.timeout }
         catch let error as URLError where error.code == .notConnectedToInternet { throw APIError.offline }
         catch { throw APIError.network }

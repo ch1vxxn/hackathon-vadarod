@@ -2,6 +2,26 @@ import XCTest
 
 final class CheckpointTests: XCTestCase {
     @MainActor
+    func testHistoryAndProfileNavigation() throws {
+        let app = XCUIApplication()
+        app.launch()
+
+        let history = app.buttons["chatHistory"]
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        history.tap()
+        XCTAssertTrue(app.navigationBars["История чатов"].waitForExistence(timeout: 5))
+        app.navigationBars["История чатов"].buttons.firstMatch.tap()
+
+        let profile = app.buttons["profile"]
+        XCTAssertTrue(profile.waitForExistence(timeout: 5))
+        profile.tap()
+        XCTAssertTrue(app.navigationBars["Профиль"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Профиль появится позже"].exists)
+        app.buttons["Закрыть"].tap()
+        XCTAssertTrue(profile.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testFixtureChatAndDraft() async throws {
         let app = XCUIApplication()
         app.launch()
@@ -71,10 +91,12 @@ final class CheckpointTests: XCTestCase {
     func testConnectUsingLiveSettings() throws {
         let settings = try LiveSettings()
         let app = launchLive(settings)
+        app.buttons["chatHistory"].tap()
         app.buttons["settings"].tap()
         XCTAssertEqual(app.textFields["server"].value as? String, settings.address)
         XCTAssertEqual(app.textFields["dialog"].value as? String, settings.dialog)
         app.buttons["Закрыть"].tap()
+        app.navigationBars["История чатов"].buttons.firstMatch.tap()
         app.buttons["openComposer"].tap()
         XCTAssertTrue(element(containing: "Уточните", in: app).waitForExistence(timeout: 12))
         XCTAssertFalse(app.buttons["openDraft"].exists)
