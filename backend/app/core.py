@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     bank_base_url: str = "http://127.0.0.1:8000"
     gemini_api_key: SecretStr = SecretStr("")
     gemini_model: str = "gemini-3.5-flash-lite"
+    bubi_chat_url: str = ""
+    bubi_chat_model: str = "qwen2.5:1.5b"
     bubi_web_origins: str = (
         "http://localhost:3000,http://127.0.0.1:3000,"
         "http://localhost:5173,http://127.0.0.1:5173"

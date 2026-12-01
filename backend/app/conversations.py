@@ -4,6 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bank_gateway import BankGateway
+from app.chat_model import ChatModel
+from app.chat_routing import route_chat
 from app.conversation_schemas import (
     ConversationCreated,
     ConversationView,
@@ -11,9 +13,8 @@ from app.conversation_schemas import (
     SendMessage,
 )
 from app.errors import ApiError
-from app.forecast import forecast_reply
 from app.models import Client, Conversation, ConversationTurn
-from app.payment_workflow import active_draft, draft_view, payment_reply
+from app.payment_workflow import active_draft, draft_view
 
 
 async def create_conversation(
@@ -72,6 +73,7 @@ async def send_message(
     owner_id: int,
     request: SendMessage,
     bank: BankGateway,
+    chat: ChatModel | None,
 ) -> Message:
     body = request.model_dump(mode="json")
     async with session.begin():
@@ -101,13 +103,9 @@ async def send_message(
             kind="user_text",
             text=request.text,
         )
-        assistant = await forecast_reply(
-            session, conversation, bank, request.text, trace_id
+        assistant = await route_chat(
+            session, conversation, bank, chat, request.text, trace_id
         )
-        if assistant is None:
-            assistant = await payment_reply(
-                session, conversation, bank, request.text, trace_id
-            )
         session.add(
             ConversationTurn(
                 conversation_id=conversation_id,

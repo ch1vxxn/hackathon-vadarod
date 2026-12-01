@@ -122,7 +122,14 @@ function isForecast(value: Record<string, unknown>): boolean {
   )
 }
 
-type LiveKind = 'user_text' | 'clarification' | 'error' | 'search_result' | 'draft' | 'forecast'
+type LiveKind =
+  | 'user_text'
+  | 'assistant_text'
+  | 'clarification'
+  | 'error'
+  | 'search_result'
+  | 'draft'
+  | 'forecast'
 
 function isLiveMessage(value: unknown): value is Message<LiveKind> {
   if (
@@ -138,6 +145,8 @@ function isLiveMessage(value: unknown): value is Message<LiveKind> {
   if (value.role !== 'assistant') return false
   const data = value.data
   switch (value.kind) {
+    case 'assistant_text':
+      return true
     case 'clarification':
       return (
         arrayOf(data.missing, string) &&
@@ -177,7 +186,7 @@ async function request(path: string, body?: unknown): Promise<unknown> {
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(20000),
     })
     const raw = await res.text()
     try {

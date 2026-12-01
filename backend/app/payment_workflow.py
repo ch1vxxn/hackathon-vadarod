@@ -13,6 +13,7 @@ from app.conversation_schemas import DraftDetails, DraftView, Message
 from app.models import Conversation, PaymentDraft
 from app.payment_input import (
     IBAN,
+    Intent,
     PaymentContext,
     PaymentInput,
     parse_payment,
@@ -382,6 +383,8 @@ async def payment_reply(
     bank: BankGateway,
     text: str,
     trace_id: UUID,
+    *,
+    intent: Intent | None = None,
 ) -> Message:
     previous = (
         PaymentContext.model_validate(conversation.payment_context)
@@ -389,6 +392,8 @@ async def payment_reply(
         else None
     )
     request = parse_payment(text, missing=previous.missing if previous else None)
+    if intent is not None:
+        request.intent = intent
     active = (
         await active_draft(session, conversation)
         if request.intent in {"draft", "edit"} or previous and previous.missing
