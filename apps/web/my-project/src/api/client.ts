@@ -122,19 +122,25 @@ function isForecast(value: Record<string, unknown>): boolean {
   )
 }
 
-type LiveKind =
-  | 'user_text'
-  | 'assistant_text'
-  | 'clarification'
-  | 'error'
-  | 'search_result'
-  | 'draft'
-  | 'forecast'
-  | 'payment_status'
-  | 'explanation'
-  | 'legal_answer'
+function isLegalClaim(value: unknown): value is Message<'legal_answer'>['data']['claims'][number] {
+  return object(value) && nonEmpty(value.text) && arrayOf(value.sourceIds, nonEmpty)
+}
 
-function isLiveMessage(value: unknown): value is Message<LiveKind> {
+function isLegalCitation(
+  value: unknown,
+): value is Message<'legal_answer'>['data']['citations'][number] {
+  return (
+    object(value) &&
+    nonEmpty(value.id) &&
+    nonEmpty(value.title) &&
+    nonEmpty(value.locator) &&
+    nonEmpty(value.asOf) &&
+    string(value.url) &&
+    string(value.excerpt)
+  )
+}
+
+function isLiveMessage(value: unknown): value is Message {
   if (
     !object(value) ||
     !nonEmpty(value.messageId) ||
@@ -174,7 +180,7 @@ function isLiveMessage(value: unknown): value is Message<LiveKind> {
         nonEmpty(data.draftId) &&
         nonEmpty(data.status) &&
         optional(data.version, integer) &&
-        optional(data.documentId, (item) => nullable(item, integer))
+        optional(data.documentId, (id) => nullable(id, integer))
       )
     case 'explanation':
       return (
@@ -185,23 +191,12 @@ function isLiveMessage(value: unknown): value is Message<LiveKind> {
     case 'legal_answer':
       return (
         ['supported', 'needs_context', 'insufficient_sources'].some(
-          (status) => data.status === status,
+          (status) => status === data.status,
         ) &&
         nonEmpty(data.asOf) &&
-        arrayOf(
-          data.claims,
-          (item): item is Message<'legal_answer'>['data']['claims'][number] =>
-            object(item) && string(item.text) && arrayOf(item.sourceIds, nonEmpty),
-        ) &&
-        arrayOf(
-          data.citations,
-          (item): item is Message<'legal_answer'>['data']['citations'][number] =>
-            object(item) &&
-            ['id', 'title', 'locator', 'url', 'asOf', 'excerpt'].every((key) =>
-              nonEmpty(item[key]),
-            ),
-        ) &&
-        optional(data.forecast, (item) => object(item) && isForecast(item))
+        arrayOf(data.claims, isLegalClaim) &&
+        arrayOf(data.citations, isLegalCitation) &&
+        optional(data.forecast, (f) => object(f) && isForecast(f))
       )
     default:
       return false
@@ -212,7 +207,7 @@ function invalidResponse(): never {
   throw new ApiError(0, 'Сервер вернул пустой или некорректный ответ. Повторите запрос.')
 }
 
-async function request(path: string, body?: unknown): Promise<unknown> {
+async function request(path: string, body?: unknown, missingMessage?: string): Promise<unknown> {
   let res: Response
   let data: unknown
   try {
@@ -244,7 +239,7 @@ async function request(path: string, body?: unknown): Promise<unknown> {
 
     throw new ApiError(
       res.status,
-      (error?.data.code === 'STALE_VERSION' ? error.text : undefined) ??
+      (res.status === 404 ? missingMessage : undefined) ??
         errors[res.status] ??
         'Сервис временно недоступен. Повторите запрос.',
       error?.data.currentDraft,
@@ -286,19 +281,24 @@ const live: Adapter = {
     if (!isLiveMessage(value) || value.role !== 'assistant') invalidResponse()
     return value
   },
-  async decide(key, actionId, version, decision) {
-    const value = await request('/drafts/' + id(key) + '/decision', {
-      actionId,
-      version,
-      decision,
-      channel: 'WEB',
-    })
-    if (!isLiveMessage(value) || value.kind !== 'payment_status') invalidResponse()
+  async decide(draftId, actionId, version, decision) {
+    const value = await request(
+      '/drafts/' + id(draftId) + '/decision',
+      { actionId, version, decision, channel: 'WEB' },
+      'Решение по этому черновику недоступно. Обновите диалог и проверьте черновик.',
+    )
+    if (!isLiveMessage(value) || value.kind !== 'payment_status' || value.data.draftId !== draftId)
+      invalidResponse()
     return value
   },
   async explain(traceId) {
-    const value = await request('/traces/' + id(traceId) + '/explanation')
-    if (!isLiveMessage(value) || value.kind !== 'explanation') invalidResponse()
+    const value = await request(
+      '/traces/' + id(traceId) + '/explanation',
+      undefined,
+      'Для этого ответа объяснение недоступно.',
+    )
+    if (!isLiveMessage(value) || value.kind !== 'explanation' || value.traceId !== traceId)
+      invalidResponse()
     return value
   },
 }

@@ -1,7 +1,7 @@
 // Run against Vite in live mode and a freshly reset BUBI demo database.
-const assert = require('node:assert/strict')
-const { randomUUID } = require('node:crypto')
-const { chromium } = require('playwright')
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { chromium } from 'playwright'
 
 async function rehearse() {
   const origin = process.env.TEST_URL || 'http://127.0.0.1:55173'
@@ -86,6 +86,7 @@ async function rehearse() {
     assert.equal(legal.data.forecast.until, '2027-01-22')
     assert.equal(legal.data.forecast.balance, '23950.00')
     assert.equal(legal.data.forecast.remaining, '22950.00')
+    await transcript.locator('.response').last().getByText('Ожидаемый остаток', { exact: true }).waitFor()
     await page.locator('summary').last().click()
     assert.match(
       await page
@@ -94,6 +95,18 @@ async function rehearse() {
         .getAttribute('href'),
       /^https:\/\//,
     )
+    if (!target) {
+      await send('Найди последнюю оплату ООО Альфа за ноябрь 2026')
+      await send('Подготовь платёж на 100 BYN по тому же договору')
+      const manualDraft = await send('С первого счёта')
+      assert.equal(manualDraft.kind, 'draft')
+      const sent = page.waitForRequest(req => req.url().endsWith('/messages') && req.method() === 'POST')
+      const confirmed = await send('да')
+      const body = (await sent).postDataJSON()
+      assert.equal(body.inputMode, 'text')
+      assert.deepEqual(body.draftRef, { draftId: manualDraft.data.draftId, version: manualDraft.data.version })
+      assert.equal(confirmed.data.status, 'executed')
+    }
     if (target) await page.waitForTimeout(1800)
     console.log(
       JSON.stringify({

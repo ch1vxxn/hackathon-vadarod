@@ -16,6 +16,8 @@ import { useChat } from './stores/chat'
 import { demo } from './api/client'
 import HistoryPanel from './components/HistoryPanel.vue'
 import BubiSplashScreen from './components/BubiSplashScreen.vue'
+import { useThemeWave } from './components/useThemeWave'
+import { usePageMotion } from './components/usePageMotion'
 const links = [
   { to: '/', name: 'Чат', icon: MessageCircle },
   { to: '/analytics', name: 'Аналитика', icon: ChartNoAxesColumnIncreasing },
@@ -25,16 +27,10 @@ const links = [
 const router = useRouter(),
   route = useRoute(),
   chat = useChat()
-const dark = ref(localStorage.getItem('bubi-theme') === 'dark')
-function applyTheme() {
-  document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'
-}
-function toggleTheme() {
-  dark.value = !dark.value
-  applyTheme()
-  localStorage.setItem('bubi-theme', document.documentElement.dataset.theme!)
-}
-applyTheme()
+const { dark, switching, toggleTheme } = useThemeWave()
+const navigation = ref<HTMLElement>()
+const activeIndicator = ref<HTMLElement>()
+const { enterPage } = usePageMotion(navigation, activeIndicator, () => route.path)
 const initialized = ref(false)
 const starting = ref(true)
 const expandedHistory = ref<'chats' | 'operations'>()
@@ -66,7 +62,8 @@ function fresh() {
         </span>
         <div>Сбер Бизнес<small>Рабочее пространство</small></div>
       </div>
-      <nav aria-label="Основная навигация">
+      <nav ref="navigation" aria-label="Основная навигация">
+        <span ref="activeIndicator" class="nav-indicator" aria-hidden="true"></span>
         <RouterLink v-for="l in links" :key="l.to" :to="l.to" :aria-label="l.name" :title="l.name"
           ><component :is="l.icon" /><span>{{ l.name }}</span></RouterLink
         >
@@ -100,6 +97,8 @@ function fresh() {
             class="icon-btn theme-toggle"
             :aria-label="dark ? 'Включить светлую тему' : 'Включить тёмную тему'"
             :title="dark ? 'Светлая тема' : 'Тёмная тема'"
+            :aria-pressed="dark"
+            :aria-disabled="switching || undefined"
             @click="toggleTheme"
           >
             <Sun v-if="dark" /><Moon v-else /></button
@@ -108,7 +107,14 @@ function fresh() {
           </button>
         </div>
       </header>
-      <RouterView />
+      <RouterView v-slot="{ Component, route: pageRoute }">
+        <Transition :css="false" @enter="enterPage">
+          <div v-if="Component" :key="pageRoute.name" class="page-frame">
+            <component :is="Component" />
+          </div>
+        </Transition>
+      </RouterView>
     </section>
   </div>
+  <div class="theme-wave-layer" aria-hidden="true"></div>
 </template>
