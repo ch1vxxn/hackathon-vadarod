@@ -1,0 +1,9 @@
+Config/Demo.local.xcconfig
+DerivedData/
+*.xcuserstate
+xcuserdata/
+__pycache__/
+.build/
+
+# Local handoff includes demo credentials.
+/PROMPT_ASTRA_LIVE_B2.md

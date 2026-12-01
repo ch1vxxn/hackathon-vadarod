@@ -1,0 +1,5 @@
+// The empty build setting keeps the two slashes from starting an xcconfig comment.
+BUBI_BASE_URL = http:/$()/127.0.0.1:8000/bubi/v1
+BUBI_BASE_URL[sdk=iphoneos*] =
+BUBI_CONVERSATION_ID =
+#include? "Demo.local.xcconfig"
