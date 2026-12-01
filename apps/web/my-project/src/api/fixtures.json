@@ -1,0 +1,200 @@
+[
+  {
+    "messageId": "m1",
+    "traceId": "t1",
+    "role": "assistant",
+    "kind": "clarification",
+    "text": "Уточните сумму и получателя.",
+    "data": {
+      "missing": [
+        "amount",
+        "recipient"
+      ]
+    },
+    "actions": []
+  },
+  {
+    "messageId": "m2",
+    "traceId": "t2",
+    "role": "assistant",
+    "kind": "search_result",
+    "text": "Найдена последняя доплата.",
+    "data": {
+      "items": [
+        {
+          "documentId": 20095193,
+          "date": "2026-11-12",
+          "amount": "840.50",
+          "currency": "BYN",
+          "purpose": "Доплата по договору № 12 от 02.11.2026 за товары",
+          "status": "Исполнен"
+        }
+      ]
+    },
+    "actions": [
+      "explain"
+    ]
+  },
+  {
+    "messageId": "m3",
+    "traceId": "t3",
+    "role": "assistant",
+    "kind": "draft",
+    "text": "Проверьте реквизиты.",
+    "data": {
+      "draftId": "d1",
+      "version": 1,
+      "amount": "1000.00",
+      "currency": "BYN",
+      "payerAccount": "BY02BPSB30121962750139330010",
+      "recipientName": "ООО Альфа",
+      "recipientAccount": "BY02BPSB30121962750139330000",
+      "purpose": "Оплата по договору № 12",
+      "commission": null
+    },
+    "actions": [
+      "confirm",
+      "cancel",
+      "explain"
+    ]
+  },
+  {
+    "messageId": "m4",
+    "traceId": "t4",
+    "role": "assistant",
+    "kind": "forecast",
+    "text": "После оплаты и аренды останется 23 050 BYN до комиссий.",
+    "data": {
+      "account": "BY02BPSB30121962750139330010",
+      "currency": "BYN",
+      "asOf": "2026-12-01T12:00:00+03:00",
+      "until": "2026-12-05",
+      "balance": "24950.00",
+      "items": [
+        {
+          "date": "2026-12-01",
+          "amount": "1000.00",
+          "source": "d1"
+        },
+        {
+          "date": "2026-12-05",
+          "amount": "900.00",
+          "source": "user"
+        }
+      ],
+      "remaining": "23050.00",
+      "commission": null
+    },
+    "actions": [
+      "explain"
+    ]
+  },
+  {
+    "messageId": "m5",
+    "traceId": "t5",
+    "role": "assistant",
+    "kind": "payment_status",
+    "text": "Принят банком.",
+    "data": {
+      "draftId": "d1",
+      "documentId": 20096001,
+      "status": "accepted"
+    },
+    "actions": [
+      "explain"
+    ]
+  },
+  {
+    "messageId": "m6",
+    "traceId": "t6",
+    "role": "assistant",
+    "kind": "explanation",
+    "text": "Расчёт использует банковский остаток и две суммы расходов.",
+    "data": {
+      "steps": [
+        "Получен баланс",
+        "Вычтены платёж и аренда"
+      ],
+      "sources": [
+        "balance:24950.00",
+        "draft:d1",
+        "user:rent:900.00"
+      ],
+      "assumptions": [
+        "Комиссия неизвестна"
+      ]
+    },
+    "actions": []
+  },
+  {
+    "messageId": "m7",
+    "traceId": "t7",
+    "role": "assistant",
+    "kind": "error",
+    "text": "Карточка обновлена. Проверьте сумму.",
+    "data": {
+      "code": "STALE_VERSION",
+      "currentDraft": {
+        "draftId": "d1",
+        "version": 2,
+        "amount": "1100.00",
+        "currency": "BYN",
+        "payerAccount": "BY02BPSB30121962750139330010",
+        "recipientName": "ООО Альфа",
+        "recipientAccount": "BY02BPSB30121962750139330000",
+        "purpose": "Оплата по договору № 12",
+        "commission": null
+      }
+    },
+    "actions": []
+  },
+  {
+    "messageId": "m8",
+    "traceId": "t8",
+    "role": "assistant",
+    "kind": "legal_answer",
+    "text": "МНС указывает общий срок подачи декларации ИП по подоходному налогу.",
+    "data": {
+      "status": "supported",
+      "asOf": "2026-12-01",
+      "claims": [
+        {
+          "text": "Общий срок подачи — 20-е число месяца после отчётного периода. Для выходных и праздников действует перенос.",
+          "sourceIds": [
+            "mns1"
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "id": "mns1",
+          "type": "official_guidance",
+          "asOf": "2026-12-01",
+          "title": "МНС. Оплата налога и представление отчётности",
+          "locator": "Срок подачи декларации, пункт 3 статьи 217 НК",
+          "url": "https://nalog.gov.by/entrepreneurs/taxes/tax_systems/income_tax/payment_and_reporting/",
+          "excerpt": "не позднее 20-го числа месяца, следующего за истекшим отчетным периодом"
+        }
+      ]
+    },
+    "actions": [
+      "explain"
+    ]
+  },
+  {
+    "messageId": "m9",
+    "traceId": "t9",
+    "role": "assistant",
+    "kind": "legal_answer",
+    "text": "Для выбранного периода в базе нет проверенной редакции.",
+    "data": {
+      "status": "insufficient_sources",
+      "asOf": "2020-01-01",
+      "claims": [],
+      "citations": []
+    },
+    "actions": [
+      "explain"
+    ]
+  }
+]
