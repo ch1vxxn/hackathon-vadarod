@@ -4,7 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Path, Query, Response
 
 from app import services
-from app.api.dependencies import Owner, Session
+from app.api.dependencies import BankSession, Owner
 from app.schemas import (
     BalanceView,
     ClientProfile,
@@ -28,7 +28,7 @@ ClientID = Annotated[int, Path(gt=0, le=2**63 - 1)]
 @router.get(
     "/clients/{id}", response_model=ClientProfile, dependencies=[Depends(request_id)]
 )
-async def client(id: ClientID, session: Session, owner: Owner) -> ClientProfile:
+async def client(id: ClientID, session: BankSession, owner: Owner) -> ClientProfile:
     return await services.get_profile(session, id, owner)
 
 
@@ -39,7 +39,7 @@ async def client(id: ClientID, session: Session, owner: Owner) -> ClientProfile:
 )
 async def counterparties(
     id: ClientID,
-    session: Session,
+    session: BankSession,
     owner: Owner,
     unp: Annotated[str | None, Query(pattern=r"^[0-9]{9}$")] = None,
     name: Annotated[str | None, Query(min_length=1)] = None,
@@ -54,7 +54,7 @@ async def counterparties(
 )
 async def documents(
     id: ClientID,
-    session: Session,
+    session: BankSession,
     owner: Owner,
     filters: Annotated[DocumentFilters, Query()],
 ) -> list[DocumentView]:
@@ -66,5 +66,7 @@ async def documents(
     response_model=BalanceView,
     dependencies=[Depends(request_id)],
 )
-async def balance(accountNumber: str, session: Session, owner: Owner) -> BalanceView:
+async def balance(
+    accountNumber: str, session: BankSession, owner: Owner
+) -> BalanceView:
     return await services.get_balance(session, accountNumber, owner)

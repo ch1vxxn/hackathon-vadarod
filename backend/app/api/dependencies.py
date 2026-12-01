@@ -16,6 +16,12 @@ async def database(request: Request) -> AsyncIterator[AsyncSession]:
         yield session
 
 
+async def bank_database(request: Request) -> AsyncIterator[AsyncSession]:
+    factory: async_sessionmaker[AsyncSession] = request.app.state.bank_sessions
+    async with factory() as session:
+        yield session
+
+
 async def demo_owner(
     credentials: Annotated[
         HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
@@ -39,4 +45,5 @@ async def demo_owner(
 
 
 Session = Annotated[AsyncSession, Depends(database)]
+BankSession = Annotated[AsyncSession, Depends(bank_database)]
 Owner = Annotated[int, Depends(demo_owner)]
