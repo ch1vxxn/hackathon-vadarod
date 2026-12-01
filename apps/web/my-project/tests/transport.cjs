@@ -116,7 +116,7 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
       return json(reply)
     })
 
-    await page.goto(origin)
+    await page.goto(origin, { waitUntil: 'domcontentloaded' })
     const input = page.getByRole('textbox', { name: 'Сообщение Буби' })
     const submit = () => page.getByRole('button', { name: 'Отправить', exact: true }).click()
     const alert = page.getByRole('alert')

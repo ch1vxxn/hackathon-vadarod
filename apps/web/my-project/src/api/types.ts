@@ -13,7 +13,9 @@ export interface Draft {
   recipientBic?: string
   sourceDocumentId?: number
   availableBalance?: string
+  status?: string
 }
+export type DraftRef = Pick<Draft, 'draftId' | 'version'>
 export interface SearchItem {
   documentId: number
   date: string
@@ -68,13 +70,14 @@ interface Payloads {
     unknownExpenses?: string[]
     incomeScenario?: IncomeScenario | null
   }
-  payment_status: { draftId: string; documentId?: number; status: string }
+  payment_status: { draftId: string; version?: number; documentId?: number | null; status: string }
   explanation: { steps: string[]; sources: string[]; assumptions: string[] }
   error: { code: string; currentDraft?: Draft }
   legal_answer: {
     status: string
     asOf: string
     claims: { text: string; sourceIds: string[] }[]
+    forecast?: Payloads['forecast']
     citations: {
       id: string
       url: string
@@ -106,7 +109,13 @@ export type InputMode = 'text' | 'voice'
 export interface Adapter {
   create(): Promise<{ conversationId: string }>
   read(id: string): Promise<Conversation>
-  send(id: string, clientMessageId: string, text: string, inputMode: InputMode): Promise<Message>
+  send(
+    id: string,
+    clientMessageId: string,
+    text: string,
+    inputMode: InputMode,
+    draftRef?: DraftRef,
+  ): Promise<Message>
   decide?(
     id: string,
     actionId: string,

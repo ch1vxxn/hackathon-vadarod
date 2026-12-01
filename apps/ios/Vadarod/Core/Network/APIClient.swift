@@ -29,7 +29,14 @@ struct APIClient: Sendable {
         }
     }
     struct NewConversation: Decodable { let conversationId: String }
-    struct Outgoing: Encodable { let clientMessageId: UUID; let text: String; let channel = "IOS" }
+    struct DraftRef: Encodable { let draftId: String; let version: Int }
+    struct Outgoing: Encodable {
+        let clientMessageId: UUID
+        let text: String
+        var inputMode = "text"
+        var draftRef: DraftRef?
+        let channel = "IOS"
+    }
     struct Decision: Encodable { let actionId: UUID; let version: Int; let decision: String; let channel = "IOS" }
 
     func request(_ path: [String], body: Data? = nil) async throws -> Reply {

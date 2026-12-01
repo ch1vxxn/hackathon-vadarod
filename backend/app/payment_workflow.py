@@ -8,6 +8,7 @@ from pydantic import JsonValue, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.audit import emit
 from app.bank_gateway import BankGateway, BankReadError
 from app.conversation_schemas import DraftDetails, DraftView, Message
 from app.models import Conversation, PaymentDraft
@@ -69,6 +70,7 @@ def _message(
         kind=kind,
         text=text,
         data=data,
+        actions=["confirm", "cancel"] if kind == "draft" else [],
     )
 
 
@@ -237,7 +239,11 @@ async def _prepare(
         or context.amount >= Decimal(10000000000000)
     ):
         return _clarify(
-            trace_id, context, ["amount"], "Укажите положительную сумму платежа."
+            trace_id,
+            context,
+            ["amount"],
+            "Укажите положительную сумму платежа.",
+            reason="invalid_amount",
         )
     purpose = context.purpose
     if not purpose and context.same_contract:
@@ -423,10 +429,13 @@ async def payment_reply(
             session, conversation, context, request, active, bank, text, trace_id
         )
     except BankReadError as exc:
+        recovery = "Повторите запрос."
+        if exc.step == "documents":
+            recovery += " Пока история недоступна, можно рассчитать прогноз по известным расходам."
         reply = _message(
             trace_id,
             "error",
-            f"Не удалось получить {BANK_STEPS[exc.step]}. Повторите запрос.",
+            f"Не удалось получить {BANK_STEPS[exc.step]}. {recovery}",
             {"code": "BANK_READ_FAILED", "step": exc.step},
         )
         if not context.missing:
@@ -515,6 +524,14 @@ async def _process(
         )
         and (context.date_to is None or _operation_time(item).date() <= context.date_to)
     ]
+    emit(
+        "payment.search",
+        "ok" if matches else "empty",
+        dateFrom=context.date_from.isoformat() if context.date_from else None,
+        dateTo=context.date_to.isoformat() if context.date_to else None,
+        recipientUnp=context.recipient_unp,
+        matches=len(matches),
+    )
     if not matches:
         context.source_document_id = None
         return _clarify(

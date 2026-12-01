@@ -202,6 +202,11 @@ async function spoken(text: string) {
   return chat.messages.at(-1)?.text || ''
 }
 function retry(i: number) {
+  const reply = chat.messages[i]
+  if (reply?.kind === 'payment_status') {
+    void chat.retryDecision(reply)
+    return
+  }
   const previous = chat.messages.slice(0, i).findLast((m) => m.role === 'user')
   if (previous) fill(previous.text)
 }

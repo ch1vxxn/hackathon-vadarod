@@ -130,6 +130,9 @@ type LiveKind =
   | 'search_result'
   | 'draft'
   | 'forecast'
+  | 'payment_status'
+  | 'explanation'
+  | 'legal_answer'
 
 function isLiveMessage(value: unknown): value is Message<LiveKind> {
   if (
@@ -166,6 +169,40 @@ function isLiveMessage(value: unknown): value is Message<LiveKind> {
       return isDraft(data)
     case 'forecast':
       return isForecast(data)
+    case 'payment_status':
+      return (
+        nonEmpty(data.draftId) &&
+        nonEmpty(data.status) &&
+        optional(data.version, integer) &&
+        optional(data.documentId, (item) => nullable(item, integer))
+      )
+    case 'explanation':
+      return (
+        arrayOf(data.steps, string) &&
+        arrayOf(data.sources, string) &&
+        arrayOf(data.assumptions, string)
+      )
+    case 'legal_answer':
+      return (
+        ['supported', 'needs_context', 'insufficient_sources'].some(
+          (status) => data.status === status,
+        ) &&
+        nonEmpty(data.asOf) &&
+        arrayOf(
+          data.claims,
+          (item): item is Message<'legal_answer'>['data']['claims'][number] =>
+            object(item) && string(item.text) && arrayOf(item.sourceIds, nonEmpty),
+        ) &&
+        arrayOf(
+          data.citations,
+          (item): item is Message<'legal_answer'>['data']['citations'][number] =>
+            object(item) &&
+            ['id', 'title', 'locator', 'url', 'asOf', 'excerpt'].every((key) =>
+              nonEmpty(item[key]),
+            ),
+        ) &&
+        optional(data.forecast, (item) => object(item) && isForecast(item))
+      )
     default:
       return false
   }
@@ -207,7 +244,9 @@ async function request(path: string, body?: unknown): Promise<unknown> {
 
     throw new ApiError(
       res.status,
-      errors[res.status] ?? 'Сервис временно недоступен. Повторите запрос.',
+      (error?.data.code === 'STALE_VERSION' ? error.text : undefined) ??
+        errors[res.status] ??
+        'Сервис временно недоступен. Повторите запрос.',
       error?.data.currentDraft,
       error?.traceId,
       error?.data.code,
@@ -236,14 +275,30 @@ const live: Adapter = {
       invalidResponse()
     return { conversationId: key, messages: value.messages, activeDraft: value.activeDraft }
   },
-  async send(key, clientMessageId, text, inputMode) {
+  async send(key, clientMessageId, text, inputMode, draftRef) {
     const value = await request('/conversations/' + id(key) + '/messages', {
       clientMessageId,
       text,
       channel: 'WEB',
       inputMode,
+      draftRef,
     })
     if (!isLiveMessage(value) || value.role !== 'assistant') invalidResponse()
+    return value
+  },
+  async decide(key, actionId, version, decision) {
+    const value = await request('/drafts/' + id(key) + '/decision', {
+      actionId,
+      version,
+      decision,
+      channel: 'WEB',
+    })
+    if (!isLiveMessage(value) || value.kind !== 'payment_status') invalidResponse()
+    return value
+  },
+  async explain(traceId) {
+    const value = await request('/traces/' + id(traceId) + '/explanation')
+    if (!isLiveMessage(value) || value.kind !== 'explanation') invalidResponse()
     return value
   },
 }

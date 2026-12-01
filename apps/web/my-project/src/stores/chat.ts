@@ -6,11 +6,22 @@ import {
   uid,
   type Conversation,
   type Draft,
+  type DraftRef,
   type InputMode,
   type Message,
 } from '../api/types'
 type Entry = { id: string; title: string }
-type Attempt = { id: string; text: string; inputMode?: InputMode; sentAt?: string }
+type Attempt = {
+  id: string
+  text: string
+  inputMode?: InputMode
+  sentAt?: string
+  draftRef?: DraftRef
+}
+type Decision = { id: string; decision: 'confirm' | 'cancel' }
+const paymentReply = /^(?:да|да, подтверждаю|подтверждаю|нет|нет, отменяю)[.!]*$/i
+const actionKey = (draftId: string, version: number) => 'action:' + draftId + ':' + version
+const textActionKey = (draftId: string, version: number) => 'text-' + actionKey(draftId, version)
 function cached<T>(key: string, fallback: T): T {
   try {
     return JSON.parse(localStorage.getItem(scope + key) || 'null') ?? fallback
@@ -120,17 +131,30 @@ export const useChat = defineStore('chat', () => {
         const previous = cached<Attempt | null>(key, null)
         const inputMode =
           mode ?? (previous?.text === text ? previous.inputMode : undefined) ?? 'text'
+        const active = conversation.value?.activeDraft
+        const draftRef =
+          active && inputMode === 'text' && paymentReply.test(text)
+            ? { draftId: active.draftId, version: active.version }
+            : undefined
         const attempt =
           previous?.text === text && (previous.inputMode ?? 'text') === inputMode
             ? previous
-            : { text, id: uid(), inputMode, sentAt: new Date().toISOString() }
+            : { text, id: uid(), inputMode, draftRef, sentAt: new Date().toISOString() }
         localStorage.setItem(scope + key, JSON.stringify(attempt))
+        if (attempt.draftRef) {
+          localStorage.setItem(
+            scope + textActionKey(attempt.draftRef.draftId, attempt.draftRef.version),
+            JSON.stringify(attempt),
+          )
+        }
         let reply: Message
         try {
-          reply = await api.send(current.value, attempt.id, text, inputMode)
+          reply = await api.send(current.value, attempt.id, text, inputMode, attempt.draftRef)
         } catch (error) {
-          if (error instanceof ApiError && error.status === 409)
+          if (error instanceof ApiError && error.status === 409) {
             localStorage.removeItem(scope + key)
+            await reload().catch(() => {})
+          }
           if (existing && attemptNumber === 0 && isUnavailable(error)) {
             forgetUnavailable(existing)
             continue
@@ -148,49 +172,79 @@ export const useChat = defineStore('chat', () => {
           localStorage.setItem(scope + 'sentTimes', JSON.stringify(sentTimes.value))
         }
         localStorage.removeItem(scope + key)
+        if (
+          attempt.draftRef &&
+          reply.kind === 'payment_status' &&
+          reply.data.status !== 'processing'
+        ) {
+          localStorage.removeItem(
+            scope + textActionKey(attempt.draftRef.draftId, attempt.draftRef.version),
+          )
+        }
         input.value = ''
         return
       }
     })
   }
   async function decide(draft: Draft, decision: 'confirm' | 'cancel') {
-    if (conversation.value?.activeDraft?.draftId !== draft.draftId) return
+    const active = conversation.value?.activeDraft
+    if (active?.draftId !== draft.draftId || active.version !== draft.version) return
     await run(async () => {
       const api = await client()
       if (!api.decide) return
-      const key = scope + 'action:' + draft.draftId + ':' + draft.version
-      const pending = JSON.parse(localStorage.getItem(key) || 'null') as {
-        id: string
-        decision: string
-      } | null
+      const key = actionKey(draft.draftId, draft.version)
+      const pending = cached<Decision | null>(key, null)
       if (pending && pending.decision !== decision) {
         await reload()
         throw new ApiError(409, 'Уточните результат предыдущего решения, повторив его.')
       }
       const id = pending?.id ?? uid()
-      localStorage.setItem(key, JSON.stringify({ id, decision }))
+      localStorage.setItem(scope + key, JSON.stringify({ id, decision }))
       try {
-        await api.decide(draft.draftId, id, draft.version, decision)
+        const reply = await api.decide(draft.draftId, id, draft.version, decision)
         await reload()
-        localStorage.removeItem(key)
+        if (reply.kind === 'payment_status' && reply.data.status !== 'processing')
+          localStorage.removeItem(scope + key)
       } catch (e) {
         await reload().catch(() => {})
-        if (
-          !(e instanceof ApiError) &&
-          conversation.value?.messages.some(
-            (m) => m.kind === 'payment_status' && m.data.draftId === draft.draftId,
-          ) &&
-          conversation.value.activeDraft?.draftId !== draft.draftId
-        ) {
-          localStorage.removeItem(key)
-          return
-        }
         if (e instanceof ApiError && e.status === 409) {
-          if (conversation.value && e.currentDraft) conversation.value.activeDraft = e.currentDraft
-          localStorage.removeItem(key)
+          localStorage.removeItem(scope + key)
         }
         throw e
       }
+    })
+  }
+  async function retryDecision(message: Message<'payment_status'>) {
+    const { draftId, version } = message.data
+    if (version === undefined) return
+    await run(async () => {
+      const api = await client()
+      const key = actionKey(draftId, version)
+      const textKey = textActionKey(draftId, version)
+      const button = cached<Decision | null>(key, null)
+      const text = cached<Attempt | null>(textKey, null)
+      await reload()
+      const currentStatus = messages.value.find((m) => m.messageId === message.messageId)
+      if (currentStatus?.kind !== 'payment_status' || currentStatus.data.status !== 'processing')
+        return
+      const reply =
+        button && api.decide
+          ? await api.decide(draftId, button.id, version, button.decision)
+          : text &&
+            (await api.send(
+              current.value,
+              text.id,
+              text.text,
+              text.inputMode ?? 'text',
+              text.draftRef,
+            ))
+      if (!reply)
+        throw new ApiError(409, 'Повторите решение на устройстве, с которого подтвердили платёж.')
+      if (reply.kind === 'payment_status' && reply.data.status !== 'processing') {
+        localStorage.removeItem(scope + key)
+        localStorage.removeItem(scope + textKey)
+      }
+      await reload()
     })
   }
   const explanation = ref<Message | null>(null)
@@ -215,6 +269,7 @@ export const useChat = defineStore('chat', () => {
     fresh,
     send,
     decide,
+    retryDecision,
     explain,
     explanation,
   }

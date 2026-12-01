@@ -6,6 +6,7 @@ const labels: Record<string, string> = {
   executed: 'Исполнен',
   rejected: 'Отклонён',
   cancelled: 'Отменён',
+  processing: 'Уточняем статус',
 }
 </script>
 <template>

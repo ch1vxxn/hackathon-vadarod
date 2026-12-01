@@ -9,4 +9,5 @@ struct LegalAnswer: Decodable, Sendable {
     let status, asOf: String
     let claims: [Claim]
     let citations: [Citation]
+    let forecast: Forecast?
 }

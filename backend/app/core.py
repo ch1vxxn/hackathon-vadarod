@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -19,6 +20,10 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"
     bubi_chat_url: str = ""
     bubi_chat_model: str = "qwen2.5:1.5b"
+    bubi_rag_enabled: bool = True
+    bubi_demo_fault: Literal[
+        "", "documents_500", "drop_create", "drop_sign", "reject_sign"
+    ] = ""
     bubi_web_origins: str = (
         "http://localhost:3000,http://127.0.0.1:3000,"
         "http://localhost:5173,http://127.0.0.1:5173"

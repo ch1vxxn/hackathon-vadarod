@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Message } from '../../api/types'
+import ForecastCard from './ForecastCard.vue'
 defineProps<{ data: Message<'legal_answer'>['data'] }>()
 </script>
 <template>
@@ -25,5 +26,6 @@ defineProps<{ data: Message<'legal_answer'>['data'] }>()
     </article>
     <p v-if="data.status === 'needs_context'">Уточните обстоятельства в чате.</p>
     <p v-if="data.status === 'insufficient_sources'">Проверенных источников недостаточно.</p>
+    <ForecastCard v-if="data.forecast" :data="data.forecast" />
   </section>
 </template>

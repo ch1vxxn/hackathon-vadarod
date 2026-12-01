@@ -117,7 +117,7 @@ struct VoiceView: View {
                     // Send to chat
                     if !transcript.isEmpty {
                         model.input = transcript
-                        model.send()
+                        model.send(inputMode: "voice")
                         dismiss()
                     }
                 }

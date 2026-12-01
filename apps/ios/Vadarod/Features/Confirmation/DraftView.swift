@@ -14,6 +14,7 @@ struct DraftView: View {
                     VStack(spacing: 20) {
                         Label("Черновик платежа", systemImage: "doc.text")
                             .font(.title2.bold()).foregroundStyle(theme.accent)
+                        Text("Симуляция").font(.caption).foregroundStyle(theme.textSecondary)
 
                         Text(draft.amount + " " + draft.currency)
                             .font(.system(size: 42, weight: .bold, design: .rounded))

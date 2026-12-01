@@ -3,6 +3,8 @@ import SwiftUI
 struct MessageBubble: View {
     @State private var showsTrace = false
     let message: Message
+    let model: ChatViewModel
+    let openDraft: (String) -> Void
     @Environment(\.theme) var theme
     private var isUser: Bool { message.role == "user" }
 
@@ -50,16 +52,22 @@ struct MessageBubble: View {
                 }
 
             case let .forecast(f):
-                VStack(alignment: .leading, spacing: 6) {
-                    Label("Прогноз", systemImage: "chart.line.uptrend.xyaxis").font(.headline).foregroundStyle(theme.accent)
-                    Text("Остаток: " + f.balance + " " + f.currency).font(.subheadline)
-                    ForEach(Array(f.items.prefix(3).enumerated()), id: \.offset) { _, item in
-                        HStack {
-                            Text(item.date).font(.caption).foregroundStyle(theme.textSecondary)
-                            Spacer()
-                            Text(item.amount).font(.subheadline).foregroundStyle(theme.text)
+                forecast(f)
+            case let .legal(answer):
+                ForEach(Array(answer.citations.enumerated()), id: \.offset) { _, source in
+                    DisclosureGroup(source.title) {
+                        Text(source.locator + " · " + source.asOf).font(.caption)
+                        Text(source.excerpt)
+                        if let url = URL(string: source.url), url.scheme == "https" {
+                            Link("Открыть источник", destination: url)
                         }
                     }
+                }
+                if let projection = answer.forecast { forecast(projection) }
+            case let .status(status):
+                if let id = status.documentId { Text("Поручение № " + String(id)).font(.caption) }
+                if model.canRetry(status) {
+                    Button("Повторить решение", action: model.retry).disabled(model.working || model.offline)
                 }
 
             case let .clarification(missing):
@@ -74,19 +82,25 @@ struct MessageBubble: View {
             }
 
             // Draft confirm inline
-            if case .draft = message.payload, message.allowedActions.contains("confirm") {
-                Button("Подтвердить") { }
+            if case let .draft(draft) = message.payload, model.conversation?.activeDraft == draft,
+               message.allowedActions.contains("confirm") {
+                Button("Проверить реквизиты") { openDraft(draft.draftId) }
                     .buttonStyle(PrimaryButton())
                     .padding(.top, 4)
             }
 
             // Trace
-            if !isUser, let trace = message.traceId, !trace.isEmpty {
-                Button("trace " + String(trace.prefix(8))) { showsTrace = true }
+            if !isUser, let trace = message.traceId, !trace.isEmpty, message.allowedActions.contains("explain") {
+                Button("Почему?") { showsTrace = true }
                     .font(.caption.monospaced()).foregroundStyle(theme.textTertiary)
             }
         }
-        .sheet(isPresented: $showsTrace) { TraceSheet(message: message) }
+        .sheet(isPresented: $showsTrace) {
+            TraceSheet(message: message) {
+                guard let trace = message.traceId else { throw APIError.decoding }
+                return try await model.explanation(trace: trace)
+            }
+        }
         .padding(16)
         .background(isUser ? theme.accentSoft : theme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -94,6 +108,20 @@ struct MessageBubble: View {
         .padding(isUser ? .leading : .trailing, 22)
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
         .textSelection(.enabled)
+    }
+
+    private func forecast(_ value: Forecast) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Прогноз", systemImage: "chart.line.uptrend.xyaxis").font(.headline).foregroundStyle(theme.accent)
+            Text("Остаток до (value.until): (value.remaining) (value.currency)").font(.subheadline)
+            ForEach(Array(value.items.prefix(3).enumerated()), id: \.offset) { _, item in
+                HStack {
+                    Text(item.date).font(.caption).foregroundStyle(theme.textSecondary)
+                    Spacer()
+                    Text(item.amount).font(.subheadline).foregroundStyle(theme.text)
+                }
+            }
+        }
     }
 
     private func field(_ title: String, _ value: String) -> some View {

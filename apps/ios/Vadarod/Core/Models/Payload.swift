@@ -4,6 +4,7 @@ enum Payload: Sendable {
     struct Status: Decodable, Sendable {
         let draftId, status: String
         let documentId: Int?
+        let version: Int?
     }
     struct Explanation: Decodable, Sendable { let steps, sources, assumptions: [String] }
     struct Problem: Decodable, Sendable {

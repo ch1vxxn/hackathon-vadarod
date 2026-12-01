@@ -21,7 +21,7 @@ struct ChatView: View {
                                 .padding(.top, 16)
                         }
                         ForEach(openChat == nil ? (model.conversation?.messages ?? []) : []) { message in
-                            MessageBubble(message: message)
+                            MessageBubble(message: message, model: model, openDraft: openDraft)
                                 .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
                         }
                         if openChat == nil, let draft = model.conversation?.activeDraft {

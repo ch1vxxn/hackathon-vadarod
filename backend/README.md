@@ -15,10 +15,12 @@ Swagger открыт на http://localhost:8000/docs. Для банковски�
 
 Для контрагентов с несколькими счетами справочник возвращает отдельную запись на каждый счёт. Если в пакете есть связь с клиентом, но нет записи в справочнике, реквизиты из такой связи в API недоступны.
 
-Сброс банковских данных между прогонами:
+Полный сброс восстанавливает 30 документов и исходные остатки, очищает диалоги и платёжные решения с журналом и сохраняет активный правовой корпус. Остановите API перед сбросом.
 
 ```sh
-docker compose exec api python -m app.cli reset
+docker compose stop api
+docker compose run --rm --no-deps api python -m app.cli reset --all
+docker compose up -d --wait api
 ```
 
 ## Общий диалог Web и iPhone
@@ -78,3 +80,17 @@ ruff format --check .
 mypy . ../tests
 pytest -x -q
 ```
+
+## Подготовка показа
+
+Загрузите локальную модель командой `ollama pull qwen2.5:1.5b`. Если API запущен в Docker Desktop, а Ollama на компьютере, задайте `BUBI_CHAT_URL=http://host.docker.internal:11434` и `BUBI_CHAT_MODEL=qwen2.5:1.5b`. Проверьте доступ к Ollama из контейнера. При нативном запуске используйте `http://127.0.0.1:11434`. Для показа оставьте `GEMINI_API_KEY` пустым.
+
+```sh
+docker compose up --build -d --wait
+docker compose exec api python -m app.cli legal-load
+docker compose exec api python -m app.cli token 2000000020
+```
+
+Для Web задайте `BUBI_API_ORIGIN=http://localhost:8000` и `BUBI_DEMO_TOKEN` в локальном окружении Vite. Для iPhone задайте `http://<IP компьютера>:8000/bubi/v1`, тот же токен и `conversationId`. Оба устройства должны видеть сервер в локальной сети. В Swagger применяется тот же токен. [Ручная проверка B5–B10](../docs/team/Backend-acceptance.md)
+
+В `docker compose logs api` ищите цепочку по `traceId` и связывайте события HTTP по `requestId`. Объяснение читает журнал в PostgreSQL. `BUBI_RAG_ENABLED=false` отключает правовой поиск. `BUBI_DEMO_FAULT` включает сценарии `documents_500`, `drop_create`, `drop_sign` или `reject_sign`. При обычном показе оставьте его пустым.

@@ -16,6 +16,7 @@ from app.forecast_input import (
     now_minsk,
     parse_forecast,
 )
+from app.legal_workflow import legal_reply
 from app.models import Conversation, ConversationTurn
 from app.payment_input import PaymentContext, PaymentInput, parse_payment
 from app.payment_workflow import payment_reply
@@ -219,6 +220,9 @@ async def route_chat(
     social = _social(command)
     if social:
         return _message(trace, "assistant_text", social)
+    legal = await legal_reply(session, conversation, bank, model, text, trace)
+    if legal is not None:
+        return legal
     if _INFORMATION.match(command.strip('«"')) or _GENERAL_REQUEST.match(command):
         return await _free_chat(session, conversation, model, text, trace)
     unavailable = _unsupported(command)
