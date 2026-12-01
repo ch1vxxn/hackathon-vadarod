@@ -35,4 +35,5 @@ async def client() -> AsyncIterator[AsyncClient]:
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as http,
     ):
         app.state.bank_http = http
+        app.state.chat_model = None
         yield http

@@ -1,5 +1,5 @@
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from http import HTTPStatus
 from uuid import UUID, uuid4
@@ -9,14 +9,18 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from google import genai
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.v1.bank import router as bank_router
 from app.api.v1.conversations import router as conversations_router
+from app.chat_model import ChatModel
 from app.conversation_schemas import Message
 from app.core import get_settings
 from app.errors import ApiError
+from app.gemini_chat import GeminiChat
+from app.local_chat import LocalChat
 
 
 @asynccontextmanager
@@ -38,12 +42,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
     app.state.bank_sessions = async_sessionmaker(bank_engine, expire_on_commit=False)
     try:
-        async with httpx.AsyncClient(
-            base_url=settings.bank_base_url,
-            timeout=5.0,
-            trust_env=False,
-        ) as bank_http:
-            app.state.bank_http = bank_http
+        async with AsyncExitStack() as stack:
+            app.state.bank_http = await stack.enter_async_context(
+                httpx.AsyncClient(
+                    base_url=settings.bank_base_url, timeout=5.0, trust_env=False
+                )
+            )
+            chat: ChatModel | None = None
+            key = settings.gemini_api_key.get_secret_value()
+            if settings.bubi_chat_url:
+                chat_http = await stack.enter_async_context(
+                    httpx.AsyncClient(timeout=15.0, trust_env=False)
+                )
+                chat = LocalChat(
+                    chat_http, settings.bubi_chat_url, settings.bubi_chat_model
+                )
+            elif key:
+                gemini = await stack.enter_async_context(genai.Client(api_key=key).aio)
+                chat = GeminiChat(gemini, settings.gemini_model)
+            app.state.chat_model = chat
             yield
     finally:
         await bank_engine.dispose()

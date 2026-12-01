@@ -432,6 +432,8 @@ async def forecast_reply(
     bank: BankGateway,
     text: str,
     trace_id: UUID,
+    *,
+    explicit_intent: bool = False,
 ) -> Message | None:
     saved = conversation.forecast_context
     context = (
@@ -439,7 +441,7 @@ async def forecast_reply(
         if saved is not None
         else ForecastContext()
     )
-    if not forecast_intent(text):
+    if not explicit_intent and not forecast_intent(text):
         if not context.waiting:
             return None
         if parse_payment(text).intent is not None:

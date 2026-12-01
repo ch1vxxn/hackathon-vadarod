@@ -51,7 +51,7 @@ docker compose -p backend --env-file $backendEnv -f $compose stop
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-gemini.txt
 .\.venv\Scripts\python.exe -m alembic upgrade head
 .\.venv\Scripts\python.exe -m app.cli seed
 .\.venv\Scripts\python.exe -m app.cli token 2000000020

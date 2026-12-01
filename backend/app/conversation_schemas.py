@@ -32,7 +32,13 @@ class Message(BaseModel):
     traceId: UUID
     role: Literal["user", "assistant"]
     kind: Literal[
-        "user_text", "clarification", "search_result", "draft", "forecast", "error"
+        "user_text",
+        "assistant_text",
+        "clarification",
+        "search_result",
+        "draft",
+        "forecast",
+        "error",
     ]
     text: str
     data: dict[str, JsonValue] = Field(default_factory=dict)

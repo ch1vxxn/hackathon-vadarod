@@ -189,6 +189,9 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
       await page.getByText(answer, { exact: true }).waitFor()
     }
     const search = fixture('search_result')
+    await sendReply('Привет, Буби', 'assistant_text', {}, 'Привет! Чем могу помочь?')
+    await page.reload()
+    await page.getByText('Привет! Чем могу помочь?', { exact: true }).waitFor()
     await sendReply('Найди оплату Альфе', 'search_result', search, 'Найдена операция Альфе.')
     await page.getByText('Банковский документ № 20095193', { exact: true }).waitFor()
 

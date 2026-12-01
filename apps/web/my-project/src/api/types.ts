@@ -41,6 +41,7 @@ export interface IncomeScenario {
 }
 interface Payloads {
   user_text: Record<string, never>
+  assistant_text: Record<string, never>
   clarification: {
     missing: string[]
     accounts?: string[]
