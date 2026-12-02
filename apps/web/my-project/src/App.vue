@@ -3,7 +3,6 @@ import { onMounted, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
   MessageCircle,
-  ChartNoAxesColumnIncreasing,
   Files,
   Settings2,
   Plus,
@@ -20,7 +19,6 @@ import { useThemeWave } from './components/useThemeWave'
 import { usePageMotion } from './components/usePageMotion'
 const links = [
   { to: '/', name: 'Чат', icon: MessageCircle },
-  { to: '/analytics', name: 'Аналитика', icon: ChartNoAxesColumnIncreasing },
   { to: '/documents', name: 'Документы', icon: Files },
   { to: '/settings', name: 'Настройки', icon: Settings2 },
 ]

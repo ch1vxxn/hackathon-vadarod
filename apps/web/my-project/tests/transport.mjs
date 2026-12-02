@@ -323,28 +323,15 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await alternate.getByText(/Первый дефицит 2026-12-01.*82,00 BYN/).waitFor()
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.getByRole('link', { name: 'Аналитика', exact: true }).click()
-    await page.getByRole('heading', { name: 'Списания по датам' }).waitFor()
-    assert.equal(await page.locator('.forecast-line').count(), 1)
-    assert.equal(await page.locator('.plot-dot').count(), projection.items.length)
-    assert.equal(await page.locator('.forecast-segment').count(), projection.items.length)
-    await page.waitForFunction(
-      () =>
-        document.querySelector('.forecast-kpi strong')?.textContent === '18,00 BYN' &&
-        document.querySelectorAll('.forecast-kpi strong')[2]?.textContent === '38,00 BYN' &&
-        document.querySelector('.forecast-line')?.getAttribute('stroke-dashoffset') === '0',
-    )
-    assert.deepEqual(await page.locator('.forecast-kpi strong').allTextContents(), [
-      '18,00 BYN',
-      '-82,00 BYN',
-      '38,00 BYN',
-    ])
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
       true,
     )
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.getByRole('link', { name: 'Чат', exact: true }).click()
+    assert.equal(await page.getByRole('link', { name: 'Аналитика', exact: true }).count(), 0)
+    await page.goto(new URL('/analytics', origin).toString())
+    await page.waitForURL(new URL('/', origin).toString())
+    assert.equal(new URL(page.url()).pathname, '/')
     await page.reload()
     await page.getByText('Прогноз получен.', { exact: true }).waitFor()
     await page.getByText('Симуляция · Черновик v2', { exact: true }).waitFor()

@@ -67,7 +67,7 @@ import assert from 'node:assert/strict'
     await page.getByText(/Операций нет/).waitFor()
     await send('-100')
     await page.getByText('Введите положительную сумму.').waitFor()
-    await page.getByRole('link', { name: 'Аналитика' }).click()
+    assert.equal(await page.getByRole('link', { name: 'Аналитика' }).count(), 0)
     await page.getByText('Ожидаемый остаток', { exact: true }).waitFor()
     await page.getByRole('link', { name: 'Документы' }).click()
     await page.getByLabel('Поиск документов').fill('xyz')
