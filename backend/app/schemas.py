@@ -152,8 +152,33 @@ class SeedDocument(BaseModel):
     document: DocumentView
 
 
+class DemoRecipient(BaseModel):
+    name: str
+    iban: str = Field(pattern=r"^BY[0-9]{2}[A-Z0-9]{24}$")
+
+
+class DemoSalary(DemoRecipient):
+    amount: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
+
+
+class DemoDisbursements(BaseModel):
+    signer_id: int
+    personal: DemoRecipient
+    payroll_iban: str = Field(pattern=r"^BY[0-9]{2}[A-Z0-9]{24}$")
+    payroll_period: str
+    payroll: list[DemoSalary] = Field(min_length=1)
+
+    @property
+    def accounts(self) -> set[str]:
+        return {self.personal.iban, *(employee.iban for employee in self.payroll)}
+
+
+class FixtureClient(ClientProfile):
+    demo_disbursements: DemoDisbursements | None = None
+
+
 class BankFixture(BaseModel):
-    clients: list[ClientProfile]
+    clients: list[FixtureClient]
     counterparties: list[CounterpartyView]
     links: list[SeedLink]
     balances: list[SeedBalance]

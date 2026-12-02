@@ -10,6 +10,7 @@ from app.bank_gateway import BankGateway
 from app.chat_model import ChatDecision, ChatModel, ChatRole
 from app.chat_privacy import public_chat_text
 from app.conversation_schemas import Message
+from app.disbursements import disbursement_reply
 from app.forecast import forecast_reply
 from app.forecast_input import (
     ForecastContext,
@@ -264,6 +265,13 @@ async def route_chat(
     legal = await legal_reply(session, conversation, bank, model, text, trace)
     if legal is not None:
         return legal
+
+    if not forecast_intent(text) and not _INFORMATION.match(command):
+        disbursement = await disbursement_reply(
+            session, conversation, bank, text, trace
+        )
+        if disbursement is not None:
+            return disbursement
 
     payment = (
         PaymentContext.model_validate(conversation.payment_context)

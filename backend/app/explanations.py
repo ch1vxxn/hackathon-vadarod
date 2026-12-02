@@ -31,7 +31,8 @@ def snapshot(message: Message) -> None:
         for key in ("draftId", "amount", "currency", "availableBalance", "commission"):
             facts[key] = data.get(key)
         facts["draftVersion"] = data.get("version")
-        facts["sourceIds"] = [f"document:{data['sourceDocumentId']}"]
+        if data.get("sourceDocumentId") is not None:
+            facts["sourceIds"] = [f"document:{data['sourceDocumentId']}"]
     elif message.kind == "search_result" and isinstance(
         items := data.get("items"), list
     ):

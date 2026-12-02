@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.conversation_schemas import DraftDetails
 from app.core import get_settings
+from app.disbursements import REGISTER_ATTRIBUTE, payroll_paid
 from app.errors import ApiError
 from app.forecast_input import now_minsk
 from app.models import (
@@ -97,6 +98,8 @@ def step_payload(decision: PaymentDecision, step: BankStep) -> BaseModel:
         "PAYMENT_URGENCY": "21",
         "CHARGES_TYPE": "1",
     }
+    if draft.payrollRegisterId is not None:
+        attributes[REGISTER_ATTRIBUTE] = draft.payrollRegisterId
     return FillPayment(
         attributes=[Attribute(enumName=k, value=v) for k, v in attributes.items()]
     )
@@ -196,7 +199,7 @@ async def write_payment(
                 status = 17010
             elif step == "sign" and document.status_id == 17010:
                 status = await _sign(
-                    session, owner, document, view, now_minsk(), reject
+                    session, owner, document, view, now_minsk(), reject, decision
                 )
             else:
                 raise ApiError(
@@ -225,21 +228,60 @@ async def _sign(
     view: DocumentView,
     now: datetime,
     reject: bool,
+    decision: PaymentDecision,
 ) -> int:
     details = view.requisites()
-    account = await session.get(
-        Account, (owner, details.payer_account), with_for_update=True
-    )
-    if (
-        reject
-        or account is None
-        or account.balance is None
-        or account.currency_code != details.currency_code
-        or details.amount <= 0
-        or details.amount > account.balance
+    if reject:
+        return 17042
+    card = DraftDetails.model_validate(decision.snapshot["details"])
+    credits: dict[str, Decimal] = {
+        iban: Decimal(amount)
+        for iban, amount in decision.snapshot.get("credits", {}).items()
+    }
+    if card.operation != "supplier" and (
+        details.payer_account in credits
+        or not credits
+        or any(amount <= 0 for amount in credits.values())
+        or sum(credits.values()) != details.amount
     ):
         return 17042
+    # Hold the payer and all destination locks until both balances and the
+    # idempotency receipt are committed by write_payment.
+    accounts = {
+        account.iban: account
+        for account in await session.scalars(
+            select(Account)
+            .where(
+                Account.client_id == owner,
+                Account.iban.in_({details.payer_account, *credits}),
+            )
+            .order_by(Account.iban)
+            .with_for_update()
+        )
+    }
+    if len(accounts) != 1 + len(credits) or any(
+        account.balance is None or account.currency_code != details.currency_code
+        for account in accounts.values()
+    ):
+        return 17042
+    account = accounts[details.payer_account]
+    assert account.balance is not None
+    if not 0 < details.amount <= account.balance:
+        return 17042
+    if card.payrollRegisterId is not None and await payroll_paid(
+        session, owner, card.payrollRegisterId
+    ):
+        return 17042
+    for iban, amount in credits.items():
+        balance = accounts[iban].balance
+        assert balance is not None
+        if balance + amount >= Decimal(10**13):
+            return 17042
     account.balance -= details.amount
+    for iban, amount in credits.items():
+        target = accounts[iban]
+        assert target.balance is not None
+        target.balance += amount
     document.executed_at = now
     view.attributes.extend(
         Attribute(enumName=name, value=now.strftime("%d.%m.%Y %H:%M:%S"))

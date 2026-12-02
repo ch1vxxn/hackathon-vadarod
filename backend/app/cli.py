@@ -6,7 +6,8 @@ from typing import Literal
 
 import jwt
 from sqlalchemy import delete, select, text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core import get_settings
 from app.legal_corpus import CORPUS_PATH, Corpus, activate
@@ -42,6 +43,21 @@ async def load_corpus(corpus: Corpus) -> str:
         await engine.dispose()
 
 
+async def seed_demo_accounts(
+    session: AsyncSession, owner: int, accounts: set[str]
+) -> None:
+    await session.execute(
+        insert(Account)
+        .values(
+            [
+                {"client_id": owner, "iban": iban, "currency_code": "933", "balance": 0}
+                for iban in sorted(accounts)
+            ]
+        )
+        .on_conflict_do_nothing()
+    )
+
+
 async def load_fixture(
     mode: Literal["seed", "reset"], fixture: BankFixture, *, full: bool = False
 ) -> None:
@@ -55,6 +71,20 @@ async def load_fixture(
                 },
             )
             if mode == "seed" and await session.scalar(select(Client.id).limit(1)):
+                for fixture_client in fixture.clients:
+                    client = await session.get(Client, fixture_client.id)
+                    if client and fixture_client.demo_disbursements:
+                        client.profile = {
+                            **client.profile,
+                            "demo_disbursements": fixture_client.demo_disbursements.model_dump(
+                                mode="json"
+                            ),
+                        }
+                        await seed_demo_accounts(
+                            session,
+                            fixture_client.id,
+                            fixture_client.demo_disbursements.accounts,
+                        )
                 return
             if mode == "reset":
                 if full:
@@ -74,7 +104,7 @@ async def load_fixture(
                     await session.execute(delete(table))
 
             session.add_all(
-                Client(id=client.id, profile=client.model_dump())
+                Client(id=client.id, profile=client.model_dump(mode="json"))
                 for client in fixture.clients
             )
             session.add_all(
@@ -88,6 +118,14 @@ async def load_fixture(
                 for item in fixture.counterparties
             )
             await session.flush()
+
+            for fixture_client in fixture.clients:
+                if fixture_client.demo_disbursements:
+                    await seed_demo_accounts(
+                        session,
+                        fixture_client.id,
+                        fixture_client.demo_disbursements.accounts,
+                    )
 
             balances = {
                 (row.client_id, row.iban): row.balance for row in fixture.balances

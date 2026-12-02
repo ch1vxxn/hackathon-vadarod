@@ -29,7 +29,7 @@ defineProps<{ data: Draft }>()
         <dt>Проверенный остаток</dt>
         <dd>{{ money(data.availableBalance, data.currency) }}</dd>
       </template>
-      <template v-if="data.sourceDocumentId !== undefined">
+      <template v-if="data.sourceDocumentId != null">
         <dt>Исходный платёж</dt>
         <dd>Документ № {{ data.sourceDocumentId }}</dd>
       </template>

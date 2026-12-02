@@ -61,7 +61,7 @@ function isDraft(value: unknown): value is Draft {
     nullable(value.commission, decimalAmount) &&
     optional(value.recipientUnp, string) &&
     optional(value.recipientBic, string) &&
-    optional(value.sourceDocumentId, integer) &&
+    (value.sourceDocumentId === null || optional(value.sourceDocumentId, integer)) &&
     optional(value.availableBalance, decimalAmount)
   )
 }
