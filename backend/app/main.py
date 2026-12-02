@@ -9,7 +9,6 @@ from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from google import genai
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -23,7 +22,6 @@ from app.chat_model import ChatModel
 from app.conversation_schemas import Message
 from app.core import get_settings
 from app.errors import ApiError
-from app.gemini_chat import GeminiChat
 from app.local_chat import LocalChat
 
 
@@ -54,7 +52,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 )
             )
             chat: ChatModel | None = None
-            key = settings.gemini_api_key.get_secret_value()
             if settings.bubi_chat_url:
                 chat_http = await stack.enter_async_context(
                     httpx.AsyncClient(timeout=15.0, trust_env=False)
@@ -65,9 +62,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     settings.bubi_chat_model,
                     api_key=settings.bubi_chat_api_key.get_secret_value(),
                 )
-            elif key:
-                gemini = await stack.enter_async_context(genai.Client(api_key=key).aio)
-                chat = GeminiChat(gemini, settings.gemini_model)
             app.state.chat_model = chat
             yield
     finally:

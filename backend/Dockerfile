@@ -2,8 +2,6 @@ FROM python:3.12-slim
 WORKDIR /srv/bubi
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY requirements-gemini.txt .
-RUN pip install --no-cache-dir -r requirements-gemini.txt
 COPY alembic.ini .
 COPY migrations migrations
 COPY app app

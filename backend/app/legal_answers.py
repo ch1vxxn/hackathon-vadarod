@@ -160,6 +160,8 @@ def _citation(source: Fragment, as_of: date) -> dict[str, JsonValue]:
         )
         or source.act
     )
+    if source.page is not None:
+        locator += f", стр. {source.page}"
     return {
         "id": source.sourceId,
         "title": source.title,

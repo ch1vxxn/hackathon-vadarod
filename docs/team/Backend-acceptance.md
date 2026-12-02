@@ -29,7 +29,7 @@ UUID можно получить в консоли браузера вызово
 
 ## B7. Корпус
 
-1. Выполните `docker compose exec api python -m app.cli legal-load`. Команда выводит версию и шесть фрагментов, включая `nk-217-p3-2026`, `nk-217-p4-2026` и `nk-4-2026`. При повторе версия сохраняется.
+1. Выполните `docker compose exec api python -m app.cli legal-load`. Команда выводит версию и число загруженных фрагментов. При повторе версия сохраняется. Источники `nk-217-p3-2026`, `nk-217-p4-2026` и `nk-4-2026` проверяются в правовом ответе и его объяснении.
 2. В копии `backend/fixtures/legal.json` измените `nominalDay` первого фрагмента и сохраните прежний `versionHash`. Скопируйте файл через `docker compose cp legal-invalid.json api:/tmp/legal-invalid.json` и выполните `docker compose exec api python -m app.cli legal-load --file /tmp/legal-invalid.json`. Ожидайте ошибку хеша. Положительный вопрос B8 по-прежнему возвращает ссылки из прежней версии, которая видна в объяснении.
 3. Для I квартала 2026 сверяются перенос с 20 апреля и Радуница 21 апреля. Для IV квартала используются рабочие дни января 2027. [МНС о сроках](https://nalog.gov.by/entrepreneurs/taxes/tax_systems/income_tax/payment_and_reporting/) · [МНС о части 7 статьи 4 НК](https://nalog.gov.by/news/30849/) · [Перенос 2026 года](https://pravo.by/document/?guid=12551&p0=C22500397) · [Перенос 2027 года](https://pravo.by/upload/docs/op/C22600499_1791234000.pdf)
 

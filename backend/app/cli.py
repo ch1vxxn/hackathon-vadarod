@@ -162,10 +162,7 @@ def main() -> None:
             version = asyncio.run(load_corpus(corpus))
         except (OSError, ValueError) as error:
             parser.error(str(error))
-        print(
-            f"Активный корпус {version}, источники: "
-            + ", ".join(item.sourceId for item in corpus.fragments)
-        )
+        print(f"Активный корпус {version}, фрагментов: {len(corpus.fragments)}")
     else:
         try:
             asyncio.run(

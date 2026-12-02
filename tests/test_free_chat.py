@@ -1,16 +1,12 @@
 import json
 from collections.abc import Callable
-from types import SimpleNamespace
 from typing import cast
 from uuid import uuid4
 
 import httpx
 import pytest
-from google.genai import types
-from google.genai.client import AsyncClient as GeminiClient
 from sqlalchemy import func, select
 
-from app.gemini_chat import GeminiChat
 from app.local_chat import LocalChat
 from app.main import app
 from app.models import BankWriteReceipt
@@ -424,73 +420,3 @@ async def test_lm_studio_validates_structured_mlx_reply(
         model = LocalChat(client, "http://localhost:1234/v1", "qwen3.8-27b-mlx")
         answer = await model.reply("Расскажи о себе", [])
         assert (answer.text if answer else None) == expected
-
-
-async def test_gemini_uses_plain_chat_and_only_labels_for_command_detection(
-    client: httpx.AsyncClient,
-    headers: Callable[..., dict[str, str]],
-) -> None:
-    auth = headers()
-    url = await create(client, auth)
-    requests: list[list[str]] = []
-
-    async def generate_content(
-        *,
-        model: str,
-        contents: list[types.Content],
-        config: types.GenerateContentConfig,
-    ) -> SimpleNamespace:
-        assert model == "gemini-3.5-flash-lite"
-        assert config.tools is None
-        assert config.response_mime_type == "application/json"
-        sent = [p.text or "" for item in contents for p in item.parts or []]
-        requests.append(sent)
-        if sent[-1] == "поиск прошлый платёж":
-            assert sent == ["поиск прошлый платёж"]
-            return SimpleNamespace(text='{"category":"search","text":""}')
-        assert all("20095193" not in part and "840.50" not in part for part in sent)
-        return SimpleNamespace(
-            text='{"category":"chat","text":"Я Буби, деловой помощник."}'
-        )
-
-    mock = cast(
-        GeminiClient,
-        SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)),
-    )
-    previous = app.state.chat_model
-    app.state.chat_model = GeminiChat(mock, "gemini-3.5-flash-lite")
-    try:
-        question = "Ты кто вообще сам как личность?"
-        reply = (await send(client, url, auth, question)).json()
-        assert reply["kind"] == "assistant_text"
-        assert reply["text"] == "Я Буби, деловой помощник."
-
-        found = (
-            await send(
-                client,
-                url,
-                auth,
-                "Подними самую свежую транзакцию ООО Альфа по документу 20095193",
-            )
-        ).json()
-        assert found["kind"] == "search_result"
-        assert found["data"]["items"][0]["documentId"] == 20095193
-
-        followup = "Можешь вести свободный диалог?"
-        reply = (await send(client, url, auth, followup)).json()
-        assert reply["kind"] == "assistant_text"
-        assert requests[-1] == [question, "Я Буби, деловой помощник.", followup]
-
-        blocked = (
-            await send(
-                client,
-                url,
-                auth,
-                "Объясни мой IBAN BY02BPSB30121962750139330010",
-            )
-        ).json()
-        assert blocked["kind"] == "assistant_text"
-        assert "без реквизитов" in blocked["text"]
-        assert len(requests) == 3
-    finally:
-        app.state.chat_model = previous

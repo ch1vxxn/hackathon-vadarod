@@ -16,8 +16,6 @@ class Settings(BaseSettings):
     postgres_password: SecretStr = SecretStr("")
     bank_jwt_secret: SecretStr = SecretStr("")
     bank_base_url: str = "http://127.0.0.1:8000"
-    gemini_api_key: SecretStr = SecretStr("")
-    gemini_model: str = "gemini-3.5-flash-lite"
     bubi_chat_url: str = ""
     bubi_chat_model: str = "qwen3.8-27b-mlx"
     bubi_chat_api_key: SecretStr = SecretStr("")
