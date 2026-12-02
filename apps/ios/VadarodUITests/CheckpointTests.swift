@@ -48,7 +48,7 @@ final class CheckpointTests: XCTestCase {
     }
 
     @MainActor
-    func testNewChatKeepsKeyboardHiddenUntilComposerTapped() throws {
+    func testPlusReturnsHomeAndClosesKeyboard() throws {
         let fixture = try FixtureSettings()
         let app = XCUIApplication()
         app.launchEnvironment["BUBI_FIXTURE_URL"] = fixture.address
@@ -56,9 +56,15 @@ final class CheckpointTests: XCTestCase {
         app.launchEnvironment["BUBI_FIXTURE_DIALOG"] = fixture.dialog
         app.launch()
 
-        let newChat = app.buttons["newChat"]
-        XCTAssertTrue(newChat.waitForExistence(timeout: 5))
-        newChat.tap()
+        let home = app.staticTexts["Чем помочь вашему бизнесу?"]
+        let plus = app.buttons["chatHome"]
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        XCTAssertFalse(plus.exists)
+        enterChatFromStart(app)
+        XCTAssertTrue(plus.waitForExistence(timeout: 5))
+        plus.tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        XCTAssertFalse(plus.exists)
 
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5))

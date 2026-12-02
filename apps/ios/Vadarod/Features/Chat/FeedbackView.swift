@@ -48,7 +48,7 @@ struct FeedbackView: View {
             if model.historyNeedsRefresh && !model.working {
                 Button("Обновить историю", action: model.refresh).disabled(model.offline).tint(theme.accent)
             }
-            if model.awaitingPayment {
+            if model.awaitingPayment && !model.hasQueuedNewChat {
                 Text("Ожидаем сверки статуса платежа").font(.subheadline)
                 Button("Сверить платёж", action: model.reconcilePayment)
                     .disabled(model.offline || model.working).tint(theme.accent)

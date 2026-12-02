@@ -3,7 +3,6 @@ import SwiftUI
 struct ChatView: View {
     let model: ChatViewModel
     let openMenu: () -> Void
-    let newChat: () -> Void
     let openSettings: () -> Void
     let openDraft: (String) -> Void
     @Binding var showsStart: Bool
@@ -42,8 +41,14 @@ struct ChatView: View {
         .onChange(of: composing) { _, focused in
             if focused {
                 dictation.stop()
-                showsStart = false
+                enterChat()
             }
+        }
+        .onChange(of: model.working) { _, working in
+            if !working && !showsStart { model.openQueuedChat() }
+        }
+        .onChange(of: model.offline) { _, offline in
+            if !offline && !showsStart { model.openQueuedChat() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { dictation.stop() }
@@ -62,18 +67,9 @@ struct ChatView: View {
     }
 
     private var transcript: some View {
-        let messages = model.visibleMessages
+        let messages = model.hasQueuedNewChat ? [] : model.visibleMessages
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                if messages.isEmpty {
-                    WelcomeMini(select: { prompt in
-                        model.replaceComposerText(prompt)
-                        sendComposer()
-                    })
-                    .disabled(model.working || model.offline || model.awaitingPayment
-                              || (!model.ready && model.state != .idle))
-                    .padding(.top, 16)
-                }
                 ForEach(messages.map { TranscriptRow(id: model.displayID(for: $0), message: $0) }) { row in
                     let message = row.message
                     MessageBubble(
@@ -86,7 +82,7 @@ struct ChatView: View {
                         clarifyLegal: startComposing
                     )
                 }
-                if let draft = model.conversation?.activeDraft {
+                if !model.hasQueuedNewChat, let draft = model.conversation?.activeDraft {
                     Button { composing = false; dictation.stop(); openDraft(draft.draftId) } label: {
                         Label("Открыть черновик · " + draft.amount + " " + draft.currency, systemImage: "doc.text")
                             .frame(maxWidth: .infinity).padding(.vertical, 8)
@@ -130,9 +126,9 @@ struct ChatView: View {
         if dictation.requestingPermission { return ("Запрашиваем доступ к микрофону…", "mic", false) }
         if dictation.isListening { return ("Слушаю…", "waveform", true) }
         if dictation.isFinishing { return ("Обрабатываю запись…", "waveform", true) }
-        if model.awaitingPayment { return ("Сверяю статус", "hourglass", true) }
+        if model.awaitingPayment && !model.hasQueuedNewChat { return ("Сверяю статус", "hourglass", true) }
         if case .failed = model.state { return ("Не удалось подключиться", "exclamationmark.circle", false) }
-        if let message = model.conversation?.messages.last,
+        if !model.hasQueuedNewChat, let message = model.conversation?.messages.last,
            case let .status(status) = message.payload {
             switch status.status {
             case "processing": return ("Обработка платежа", "hourglass", true)
@@ -155,6 +151,7 @@ struct ChatView: View {
             dictation.finish()
         } else {
             composing = false
+            enterChat()
             let prefix = model.input.trimmingCharacters(in: .whitespacesAndNewlines)
             dictation.start { [weak model] words in
                 model?.replaceComposerText([prefix, words].filter { !$0.isEmpty }.joined(separator: " "), inputMode: .voice)
@@ -168,9 +165,9 @@ struct ChatView: View {
             if DemoSettings.allowsConnectionEditing { showSettings() }
         }
         else {
-            showsStart = false
+            enterChat()
             isFollowingLatest = true
-            model.send()
+            if !model.hasQueuedNewChat { model.send() }
         }
     }
 
@@ -179,10 +176,10 @@ struct ChatView: View {
         ScrollView {
             WelcomeMini(select: { prompt in
                 model.replaceComposerText(prompt)
-                showsStart = false
+                enterChat()
             })
-            .disabled(model.working || model.offline || model.awaitingPayment
-                      || (!model.ready && model.state != .idle))
+            .disabled(model.working || model.offline || (model.awaitingPayment && !model.hasQueuedNewChat)
+                      || (!model.ready && model.state != .idle && !model.hasQueuedNewChat))
             .padding(.top, 16)
             .padding(.horizontal, 20)
         }
@@ -246,12 +243,18 @@ struct ChatView: View {
             }
             Spacer()
 
-            Button(action: startNewChat) {
-                EmeraldIcon(symbol: "plus")
-                    .emeraldSurface(Circle(), material: .ultraThinMaterial)
+            if !showsStart {
+                Button(action: returnToStart) {
+                    EmeraldIcon(symbol: "plus")
+                        .emeraldSurface(Circle(), material: .ultraThinMaterial)
+                }
+                .accessibilityLabel("На главную").accessibilityIdentifier("chatHome")
+                .disabled(model.working)
+            } else {
+                Color.clear.frame(width: 46, height: 46)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
             }
-            .accessibilityLabel("Новый диалог").accessibilityIdentifier("newChat")
-            .disabled(model.working || model.offline || (!model.settings.hasConnection && !DemoSettings.allowsConnectionEditing))
         }
         .buttonStyle(PressFeedbackStyle())
         .padding(.horizontal, 20).padding(.vertical, 8)
@@ -268,11 +271,16 @@ struct ChatView: View {
         composing = true
     }
 
-    private func startNewChat() {
+    private func enterChat() {
+        showsStart = false
+        model.openQueuedChat()
+    }
+
+    private func returnToStart() {
         composing = false
         dictation.stop()
-        if !model.settings.token.isEmpty, model.settings.url != nil { showsStart = false }
-        newChat()
+        model.queueNewChat()
+        showsStart = true
     }
 }
 

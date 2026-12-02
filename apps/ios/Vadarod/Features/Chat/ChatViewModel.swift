@@ -36,6 +36,7 @@ final class ChatViewModel {
     private var isConnecting = false
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     private var retryCreate = false
+    private(set) var hasQueuedNewChat = false
     private var pathMonitor: NWPathMonitor?
     private(set) var offline = false
     var sendingMessage: Bool { state == .sending }
@@ -85,15 +86,30 @@ final class ChatViewModel {
         saveSessions()
     }
 
-    func newChat() {
-        guard !working, !settings.token.isEmpty, settings.url != nil else { return }
+    func queueNewChat() {
+        guard !working else { return }
+        hasQueuedNewChat = true
+        retryCreate = false
+        replaceComposerText("")
+        notice = nil
+    }
+
+    func openQueuedChat() {
+        guard hasQueuedNewChat, !retryCreate else { return }
+        newChat()
+    }
+
+    private func newChat() {
+        guard !working, !offline, settings.hasConnection else { return }
         retryCreate = false
         run {
             var session = self.settings
             do {
                 let reply = try await APIClient(settings: session).request(["conversations"], body: Data("{}".utf8))
                 session.conversationID = try reply.decode(APIClient.NewConversation.self).conversationId
+                let composer = (self.input, self.inputMode)
                 self.activate(session)
+                self.replaceComposerText(composer.0, inputMode: composer.1)
             } catch {
                 self.retryCreate = true
                 let failure = error as? APIError ?? .decoding
@@ -106,7 +122,10 @@ final class ChatViewModel {
 
     func openSession(_ id: String) {
         guard !working else { return }
-        if id == settings.conversationID, conversation != nil, ready { return }
+        if id == settings.conversationID, conversation != nil, ready {
+            hasQueuedNewChat = false
+            return
+        }
         var session = settings
         session.conversationID = id
         activate(session)
@@ -123,6 +142,7 @@ final class ChatViewModel {
         localUserIDs.removeAll()
         historyNeedsRefresh = false
         retryCreate = false
+        hasQueuedNewChat = false
         notice = nil
         uncertainPayment = loadUncertainPayment()
         draftChanges = []

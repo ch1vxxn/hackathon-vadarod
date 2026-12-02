@@ -170,6 +170,7 @@ struct StartOrbView: View {
     @State private var blinking = false
     var animated = true
     var showsOrbit = false
+    var showsRings = true
 
     private var palette: Theme.HomePalette { Theme.homePalette(for: colorScheme) }
     private var animates: Bool { animated && motionEnabled && !reduceMotion && scenePhase == .active }
@@ -181,15 +182,17 @@ struct StartOrbView: View {
                 .frame(width: diameter * 1.28, height: diameter * 1.28)
                 .blur(radius: 22)
 
-            ForEach(0..<3, id: \.self) { index in
-                let size = diameter * (1.25 + 0.22 * CGFloat(index))
-                Circle()
-                    .strokeBorder(palette.ring, lineWidth: 0.8)
-                    .frame(width: size, height: size)
-                    .scaleEffect(floating ? 1.08 : 0.91)
-                    .opacity(floating ? 0.10 : 0.26)
-                    .animation(animates ? .easeInOut(duration: 2.4 + Double(index) * 0.35)
-                        .repeatForever(autoreverses: true) : nil, value: floating)
+            if showsRings {
+                ForEach(0..<3, id: \.self) { index in
+                    let size = diameter * (1.25 + 0.22 * CGFloat(index))
+                    Circle()
+                        .strokeBorder(palette.ring, lineWidth: 0.8)
+                        .frame(width: size, height: size)
+                        .scaleEffect(floating ? 1.08 : 0.91)
+                        .opacity(floating ? 0.10 : 0.26)
+                        .animation(animates ? .easeInOut(duration: 2.4 + Double(index) * 0.35)
+                            .repeatForever(autoreverses: true) : nil, value: floating)
+                }
             }
 
             if showsOrbit {

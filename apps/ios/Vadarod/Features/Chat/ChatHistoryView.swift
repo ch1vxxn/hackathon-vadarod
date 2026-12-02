@@ -73,7 +73,7 @@ struct ChatHistoryView: View {
     // MARK: - Chats
     @ViewBuilder private var chats: some View {
         if model.sessions.isEmpty {
-            Text("История пока пуста. Создайте диалог кнопкой «+» в чате.")
+            Text("История диалогов пока пуста.")
                 .font(.subheadline)
                 .foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

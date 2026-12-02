@@ -31,42 +31,35 @@ final class B2FailureTests: XCTestCase {
         XCTAssertTrue(app.secureTextFields["token"].exists)
     }
 
-    func testNewChatCreatesSeparateConversation() throws {
+    func testReturningHomeStartsFreshConversationOnReentry() throws {
         let app = try launch("previous")
-        let history = app.buttons["chatHistory"]
-        XCTAssertTrue(history.waitForExistence(timeout: 5))
-        history.tap()
-        let previous = app.buttons.containing(.staticText, identifier: "Предыдущий диалог").firstMatch
-        XCTAssertTrue(previous.waitForExistence(timeout: 5))
-        app.buttons["Закрыть историю"].tap()
-
-        app.buttons["newChat"].tap()
-        XCTAssertTrue(app.staticTexts["Чем помочь вашему бизнесу?"].waitForExistence(timeout: 8))
-        XCTAssertFalse(app.staticTexts["Предыдущий диалог"].exists)
-        history.tap()
-        app.buttons["workspaceSettings"].tap()
-        let dialog = app.textFields["dialog"].value as? String
-        XCTAssertTrue(dialog?.hasPrefix("created-") == true)
-        app.buttons["Закрыть"].tap()
-
-        history.tap()
-        XCTAssertTrue(previous.waitForExistence(timeout: 5))
-        previous.tap()
-        XCTAssertTrue(app.staticTexts["Предыдущий диалог"].waitForExistence(timeout: 5))
-    }
-
-    func testFailedNewChatKeepsCurrentConversation() throws {
-        let app = try launch("failedCreate")
-        app.descendants(matching: .any)["composer"].firstMatch.tap()
+        let home = app.staticTexts["Чем помочь вашему бизнесу?"]
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        composer.tap()
         let previous = app.staticTexts["Предыдущий диалог"]
         XCTAssertTrue(previous.waitForExistence(timeout: 5))
-        app.buttons["newChat"].tap()
-        XCTAssertTrue(app.staticTexts["Не удалось создать диалог. Сервер временно недоступен."].waitForExistence(timeout: 5))
-        XCTAssertTrue(previous.isHittable)
-        XCTAssertTrue(app.buttons["newChat"].isEnabled)
-        app.buttons["Повторить"].tap()
-        XCTAssertTrue(app.staticTexts["Чем помочь вашему бизнесу?"].waitForExistence(timeout: 8))
+
+        let plus = app.buttons["chatHome"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 5))
+        plus.tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        XCTAssertFalse(plus.exists)
+        composer.tap()
+        XCTAssertTrue(plus.waitForExistence(timeout: 5))
         XCTAssertFalse(previous.exists)
+        XCTAssertFalse(app.staticTexts["Новый диалог"].exists)
+        app.buttons["chatHistory"].tap()
+        app.buttons["workspaceSettings"].tap()
+        let dialog = app.textFields["dialog"]
+        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        XCTAssertTrue((dialog.value as? String)?.hasPrefix("created-") == true)
+        app.buttons["Закрыть"].tap()
+        app.buttons["chatHistory"].tap()
+        let oldSession = app.buttons.containing(.staticText, identifier: "Предыдущий диалог").firstMatch
+        XCTAssertTrue(oldSession.waitForExistence(timeout: 5))
+        oldSession.tap()
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
     }
 
     private func send(_ text: String, in app: XCUIApplication) throws -> XCUIElement {
