@@ -169,6 +169,7 @@ struct StartOrbView: View {
     @State private var floating = false
     @State private var blinking = false
     var animated = true
+    var showsOrbit = false
 
     private var palette: Theme.HomePalette { Theme.homePalette(for: colorScheme) }
     private var animates: Bool { animated && motionEnabled && !reduceMotion && scenePhase == .active }
@@ -189,6 +190,14 @@ struct StartOrbView: View {
                     .opacity(floating ? 0.10 : 0.26)
                     .animation(animates ? .easeInOut(duration: 2.4 + Double(index) * 0.35)
                         .repeatForever(autoreverses: true) : nil, value: floating)
+            }
+
+            if showsOrbit {
+                Ellipse()
+                    .strokeBorder(Theme.color(0xb0ffcd).opacity(0.50), lineWidth: 1)
+                    .frame(width: diameter * 1.59, height: diameter * 0.38)
+                    .rotationEffect(.degrees(-17))
+                    .offset(y: diameter * 0.18)
             }
 
             ZStack {
@@ -244,6 +253,13 @@ struct StartOrbView: View {
                         endPoint: .bottom
                     )
                 )
+            }
+            .overlay {
+                if showsOrbit {
+                    RadialGradient(colors: [Theme.color(0x77ffa7).opacity(0.66), .clear],
+                                   center: UnitPoint(x: 0.72, y: 0.82), startRadius: 0,
+                                   endRadius: diameter * 0.27)
+                }
             }
             .overlay(alignment: .topLeading) {
                 Ellipse()

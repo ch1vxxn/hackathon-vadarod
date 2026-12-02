@@ -4,6 +4,9 @@ struct ChatHistoryView: View {
     let model: ChatViewModel
     let openSession: (String) -> Void
     let openSettings: () -> Void
+    let openAnalytics: () -> Void
+    let openDocuments: () -> Void
+    let openProfile: () -> Void
     let close: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -12,6 +15,13 @@ struct ChatHistoryView: View {
 
     var body: some View {
         ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                menu("Аналитика", "chart.xyaxis.line", "workspaceAnalytics", openAnalytics)
+                menu("Документы", "doc.on.doc", "workspaceDocuments", openDocuments)
+                menu("Настройки", "gearshape", "workspaceSettings", openSettings)
+                Text("Чаты").font(.headline).foregroundStyle(palette.text)
+            }
+            .padding(.horizontal, 20).padding(.top, 12)
             if model.sessions.isEmpty {
                 emptyState
                     .padding(.horizontal, 24)
@@ -37,33 +47,49 @@ struct ChatHistoryView: View {
                 .padding(.bottom, 24)
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            menu("Профиль", "person.crop.circle", "profile", openProfile)
+                .padding().background(palette.backgroundTop)
+        }
         .background { HomeBackground() }
-        .navigationTitle("История чатов")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(palette.backgroundTop, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(colorScheme, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack(spacing: 4) {
                 Button(action: close) {
-                    Image(systemName: "chevron.left")
-                        .frame(minWidth: 44, minHeight: 44)
+                    EmeraldIcon(symbol: "chevron.left")
+                        .emeraldSurface(Circle(), material: .ultraThinMaterial)
                 }
-                .buttonStyle(PressFeedbackStyle())
+                .buttonStyle(.plain)
                 .accessibilityLabel("Закрыть историю")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
+                Spacer(minLength: 0)
+                Text("История чатов")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
                 Button(action: openSettings) {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                        .frame(width: 44, height: 44)
+                    EmeraldIcon(symbol: "gearshape")
+                        .emeraldSurface(Circle(), material: .ultraThinMaterial)
                 }
-                .buttonStyle(PressFeedbackStyle())
+                .buttonStyle(.plain)
                 .accessibilityLabel("Настройки демо")
                 .accessibilityIdentifier("settings")
             }
+            .foregroundStyle(palette.text)
+            .padding(.horizontal, 12).padding(.bottom, 6)
+            .background(palette.backgroundTop)
         }
+    }
+
+    private func menu(_ title: String, _ icon: String, _ id: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .foregroundStyle(palette.accent)
+                .padding(.horizontal, 12)
+                .emeraldSurface(RoundedRectangle(cornerRadius: 16))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 
     private var emptyState: some View {

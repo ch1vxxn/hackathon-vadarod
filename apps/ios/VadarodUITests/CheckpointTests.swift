@@ -2,6 +2,31 @@ import XCTest
 
 final class CheckpointTests: XCTestCase {
     @MainActor
+    func testMainComposerAndWorkspaceNavigation() {
+        let app = XCUIApplication()
+        app.launch()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(composer.frame.maxY, keyboard.frame.minY)
+        let history = app.buttons["chatHistory"]
+        XCTAssertTrue(history.isHittable)
+        history.tap()
+        let analytics = app.buttons["workspaceAnalytics"]
+        XCTAssertTrue(analytics.waitForExistence(timeout: 5))
+        XCTAssertTrue(analytics.isHittable)
+        analytics.tap()
+        XCTAssertTrue(app.navigationBars["Аналитика"].waitForExistence(timeout: 5))
+        XCTAssertFalse(keyboard.exists)
+        app.navigationBars["Аналитика"].buttons.firstMatch.tap()
+        history.tap()
+        app.buttons["workspaceDocuments"].tap()
+        XCTAssertTrue(app.navigationBars["Документы"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testHistoryAndProfileNavigation() throws {
         let app = XCUIApplication()
         app.launch()
@@ -9,8 +34,7 @@ final class CheckpointTests: XCTestCase {
         let history = app.buttons["chatHistory"]
         XCTAssertTrue(history.waitForExistence(timeout: 5))
         history.tap()
-        XCTAssertTrue(app.navigationBars["История чатов"].waitForExistence(timeout: 5))
-        app.navigationBars["История чатов"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["История чатов"].waitForExistence(timeout: 5))
 
         let profile = app.buttons["profile"]
         XCTAssertTrue(profile.waitForExistence(timeout: 5))
@@ -18,7 +42,7 @@ final class CheckpointTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Профиль"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Профиль появится позже"].exists)
         app.buttons["Закрыть"].tap()
-        XCTAssertTrue(profile.waitForExistence(timeout: 5))
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -41,13 +65,14 @@ final class CheckpointTests: XCTestCase {
 
     @MainActor
     func testFixtureChatAndDraft() async throws {
+        let fixture = try FixtureSettings()
         let app = XCUIApplication()
+        app.launchEnvironment["BUBI_FIXTURE_URL"] = fixture.address
+        app.launchEnvironment["BUBI_FIXTURE_TOKEN"] = fixture.token
+        app.launchEnvironment["BUBI_FIXTURE_DIALOG"] = fixture.dialog
         app.launch()
         let simulation = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Симуляция")).firstMatch
-        guard simulation.waitForExistence(timeout: 8) else {
-            throw XCTSkip("Сначала подключите симулятор к fixture_server.py")
-        }
-        app.buttons["openComposerSend"].tap()
+        XCTAssertTrue(simulation.waitForExistence(timeout: 8))
         let composer = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
         func send(_ text: String) {
             composer.tap()
@@ -56,10 +81,7 @@ final class CheckpointTests: XCTestCase {
         }
         send("find")
         XCTAssertTrue(element(containing: "2026-11-12", in: app).waitForExistence(timeout: 8))
-        guard let token = ProcessInfo.processInfo.environment["BUBI_FIXTURE_TOKEN"] else {
-            throw XCTSkip("Передайте TEST_RUNNER_BUBI_FIXTURE_TOKEN для проверки второго клиента.")
-        }
-        let peer = try await Self.webDraft(token: token)
+        let peer = try await Self.webDraft(fixture: fixture)
         XCUIDevice.shared.press(.home)
         app.activate()
         let open = app.buttons["openDraft"]
@@ -74,7 +96,7 @@ final class CheckpointTests: XCTestCase {
         XCTAssertTrue(element(containing: peer.recipientAccount, in: app).exists)
         XCTAssertTrue(app.buttons["Подтвердить"].exists)
         XCTAssertTrue(app.buttons["Отмена"].exists)
-        let updated = try await Self.webDraft(token: token)
+        let updated = try await Self.webDraft(fixture: fixture)
         XCTAssertEqual(updated.draftId, peer.draftId)
         XCTAssertGreaterThan(updated.version, peer.version)
         app.buttons["Подтвердить"].tap()
@@ -91,7 +113,7 @@ final class CheckpointTests: XCTestCase {
         open.tap()
         app.buttons["Подтвердить"].tap()
         XCTAssertTrue(app.staticTexts["Черновик закрыт"].waitForExistence(timeout: 8))
-        let statuses = try await Self.fixtureStatuses(token: token)
+        let statuses = try await Self.fixtureStatuses(fixture: fixture)
         XCTAssertEqual(statuses.filter { $0.draftId == updated.draftId }.count, 1)
         XCTAssertNotNil(statuses.first { $0.draftId == updated.draftId }?.documentId)
     }
@@ -121,8 +143,6 @@ final class CheckpointTests: XCTestCase {
         XCTAssertEqual(app.textFields["server"].value as? String, settings.address)
         XCTAssertEqual(app.textFields["dialog"].value as? String, settings.dialog)
         app.buttons["Закрыть"].tap()
-        app.navigationBars["История чатов"].buttons.firstMatch.tap()
-        app.buttons["openComposerSend"].tap()
         XCTAssertTrue(element(containing: "Уточните", in: app).waitForExistence(timeout: 12))
         XCTAssertFalse(app.buttons["openDraft"].exists)
     }
@@ -142,7 +162,6 @@ final class CheckpointTests: XCTestCase {
         let settings = try LiveSettings()
         let app = launchLive(settings)
         XCTAssertFalse(element(containing: "Симуляция", in: app).exists)
-        app.buttons["openComposerSend"].tap()
         let messages = try await Self.history(settings)
         let webText = ProcessInfo.processInfo.environment["B2_WEB_TEXT"] ?? "Тест с Web"
         let webIndex = try XCTUnwrap(messages.lastIndex { $0.role == "user" && $0.text == webText })
@@ -165,11 +184,29 @@ final class CheckpointTests: XCTestCase {
         capture("02-ios-response", app)
         app.terminate()
         app.launch()
-        app.buttons["openComposerSend"].tap()
         XCTAssertTrue(response.waitForExistence(timeout: 10))
         XCTAssertTrue(ownText.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["openDraft"].exists)
         XCTAssertFalse(app.buttons["Подтвердить"].exists)
+    }
+
+    @MainActor
+    func testLiveB9MixedForecastAndTraces() throws {
+        let app = launchLive(try LiveSettings())
+        let why = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "trace-")).firstMatch
+        XCTAssertTrue(why.waitForExistence(timeout: 12))
+        reveal(why, in: app)
+        why.tap()
+        XCTAssertTrue(app.navigationBars["Почему?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Что произошло"].waitForExistence(timeout: 8))
+        app.buttons["Готово"].tap()
+        app.buttons["chatHistory"].tap()
+        app.buttons["workspaceAnalytics"].tap()
+        XCTAssertTrue(app.navigationBars["Аналитика"].waitForExistence(timeout: 5))
+        let headline = element(containing: "Прогноз до", in: app)
+        reveal(headline, in: app)
+        XCTAssertTrue(headline.exists)
+        XCTAssertFalse(app.staticTexts["Финансовый прогноз"].exists)
     }
 
     private struct HistoryMessage: Decodable {
@@ -215,24 +252,44 @@ final class CheckpointTests: XCTestCase {
         let documentId: Int?
     }
 
-    private static func fixtureStatuses(token: String) async throws -> [FixtureStatus] {
+    private struct FixtureSettings {
+        let address: String
+        let token: String
+        let dialog: String
+
+        init() throws {
+            let env = ProcessInfo.processInfo.environment
+            guard let token = env["BUBI_FIXTURE_TOKEN"] else {
+                throw XCTSkip("Передайте TEST_RUNNER_BUBI_FIXTURE_TOKEN для проверки второго клиента.")
+            }
+            self.address = env["BUBI_FIXTURE_URL"] ?? "http://127.0.0.1:8765/bubi/v1"
+            self.token = token
+            self.dialog = env["BUBI_FIXTURE_DIALOG"] ?? "fixture-dialog"
+        }
+
+        func conversationURL() throws -> URL {
+            try XCTUnwrap(URL(string: address)).appending(path: "conversations").appending(path: dialog)
+        }
+    }
+
+    private static func fixtureStatuses(fixture: FixtureSettings) async throws -> [FixtureStatus] {
         struct Row: Decodable { let kind: String; let data: FixtureStatus? }
         struct History: Decodable { let messages: [Row] }
-        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:8765/bubi/v1/conversations/fixture-dialog"))
+        let url = try fixture.conversationURL()
         var request = URLRequest(url: url)
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + fixture.token, forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         return try JSONDecoder().decode(History.self, from: data).messages
             .filter { $0.kind == "payment_status" }.compactMap { $0.data }
     }
 
-    private static func webDraft(token: String) async throws -> PeerDraft {
+    private static func webDraft(fixture: FixtureSettings) async throws -> PeerDraft {
         struct Response: Decodable { let data: PeerDraft }
-        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:8765/bubi/v1/conversations/fixture-dialog/messages"))
+        let url = try fixture.conversationURL().appending(path: "messages")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + fixture.token, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-ID")
         request.httpBody = try JSONEncoder().encode(["text": "Черновик с веба", "channel": "WEB", "clientMessageId": UUID().uuidString])

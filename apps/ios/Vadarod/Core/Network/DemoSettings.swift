@@ -40,6 +40,10 @@ struct DemoSettings: Equatable, Sendable {
                 throw APIError.settings
             }
         } else if status != errSecSuccess { throw APIError.settings }
+        saveSelection()
+    }
+
+    func saveSelection() {
         UserDefaults.standard.set(address, forKey: "server")
         UserDefaults.standard.set(conversationID, forKey: "dialog")
     }

@@ -8,6 +8,14 @@ struct Message: Decodable, Identifiable, Sendable {
     let payload: Payload
     var id: String { messageId }
 
+    var forecast: Forecast? {
+        switch payload {
+        case let .forecast(forecast): return forecast
+        case let .legal(answer): return answer.forecast
+        default: return nil
+        }
+    }
+
     var allowedActions: Set<String> {
         guard role == "assistant" else { return [] }
         switch payload {

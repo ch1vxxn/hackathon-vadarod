@@ -22,6 +22,15 @@ struct FixtureChecks {
               case let .error(problem) = rows[6].payload else { preconditionFailure() }
         precondition(draft.amount == "1000.00" && draft.commission == nil)
         precondition(items.first?.amount == "840.50" && forecast.remaining == "23050.00")
+        precondition(rows[3].forecast?.remaining == forecast.remaining)
+        precondition(rows[2].forecast == nil)
+        guard var simulatedDraft = raw?[2]["data"] as? [String: Any] else { preconditionFailure() }
+        simulatedDraft["simulation"] = true
+        simulatedDraft["recipientUnp"] = "190000000"
+        simulatedDraft["recipientBic"] = "TESTBY2X"
+        let decodedSimulation = try decoder.decode(Draft.self, from: JSONSerialization.data(withJSONObject: simulatedDraft))
+        precondition(decodedSimulation.simulation == true && decodedSimulation.recipientUnp == "190000000")
+        precondition(decodedSimulation.recipientBic == "TESTBY2X")
         let revised = try requireDraft(problem.currentDraft)
         precondition(revised.version == 2)
         let changes = revised.changes(from: draft)
@@ -67,6 +76,12 @@ struct FixtureChecks {
         let fields = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
         precondition(decoded.clientMessageId == request.clientMessageId && decoded.draftRef == ref)
         precondition(fields?["channel"] as? String == "IOS" && fields?["inputMode"] as? String == "text")
+        let dictated = APIClient.Outgoing(clientMessageId: UUID(), text: "Да", draftRef: ref, inputMode: .voice)
+        let voiceData = try JSONEncoder().encode(dictated)
+        let voiceFields = try JSONSerialization.jsonObject(with: voiceData) as? [String: Any]
+        let retried = try decoder.decode(APIClient.Outgoing.self, from: voiceData)
+        precondition(voiceFields?["inputMode"] as? String == "voice" && voiceFields?["draftRef"] == nil)
+        precondition(retried.clientMessageId == dictated.clientMessageId && retried.inputMode == .voice && retried.draftRef == nil)
         let decision = APIClient.Decision(actionId: UUID(), version: draft.version, decision: "confirm")
         let restored = try decoder.decode(APIClient.Decision.self, from: JSONEncoder().encode(decision))
         precondition(restored.actionId == decision.actionId && restored.version == decision.version)

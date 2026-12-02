@@ -14,6 +14,7 @@ final class ChatViewModel {
     enum State: Equatable { case setup, loading, empty, content, failed(String) }
     var settings = DemoSettings.load()
     var input = ""
+    private var inputMode = APIClient.Outgoing.InputMode.text
     var state = State.setup
     private(set) var conversation: Conversation? {
         didSet {
@@ -45,6 +46,7 @@ final class ChatViewModel {
         if let data = UserDefaults.standard.data(forKey: Self.sessionsKey) {
             sessions = (try? JSONDecoder().decode([ChatSession].self, from: data)) ?? []
         }
+        uncertainPayment = loadUncertainPayment()
     }
 
     private func saveSessions() {
@@ -68,32 +70,42 @@ final class ChatViewModel {
     }
 
     func newChat() {
-        guard !working else { return }
-        settings.conversationID = ""
-        try? settings.save()
-        conversation = nil
-        input = ""
-        pendingMessage = nil
-        notice = nil
-        uncertainPayment = nil
-        draftChanges = []
-        state = .empty
-        refresh()
+        guard !working, !settings.token.isEmpty, settings.url != nil else { return }
+        let previousState = state
+        run {
+            var session = self.settings
+            do {
+                let reply = try await APIClient(settings: session).request(["conversations"], body: Data("{}".utf8))
+                session.conversationID = try reply.decode(APIClient.NewConversation.self).conversationId
+                self.activate(session)
+            } catch {
+                self.state = previousState
+                let error = error as? APIError ?? .decoding
+                self.notice = "Не удалось создать диалог. " + error.notice
+                return
+            }
+            try await self.readConversation()
+        }
     }
 
     func openSession(_ id: String) {
         guard !working else { return }
         if id == settings.conversationID, conversation != nil { return }
-        settings.conversationID = id
-        pendingMessage = nil
-        try? settings.save()
-        conversation = nil
-        input = ""
-        notice = nil
-        uncertainPayment = nil
-        draftChanges = []
-        state = .loading
+        var session = settings
+        session.conversationID = id
+        activate(session)
         refresh()
+    }
+
+    private func activate(_ session: DemoSettings) {
+        session.saveSelection()
+        settings = session
+        conversation = nil
+        replaceComposerText("")
+        pendingMessage = nil
+        notice = nil
+        uncertainPayment = loadUncertainPayment()
+        draftChanges = []
     }
 
     func attach(_ context: ModelContext) {
@@ -133,12 +145,7 @@ final class ChatViewModel {
         }
         let (fresh, result) = try await loadConversation(using: verified)
         try verified.save()
-        settings = verified
-        input = ""
-        pendingMessage = nil
-        notice = nil
-        uncertainPayment = nil
-        draftChanges = []
+        activate(verified)
         applyConversation(fresh, result: result)
     }
 
@@ -155,7 +162,7 @@ final class ChatViewModel {
             let reply = try await api.request(["conversations"], body: Data("{}".utf8))
             try Task.checkCancellation()
             settings.conversationID = try reply.decode(APIClient.NewConversation.self).conversationId
-            try settings.save()
+            settings.saveSelection()
         }
         let previous: (conversation: Conversation, bytes: Data)?
         if let conversation, let snapshot, snapshot.key == settings.cacheKey {
@@ -205,6 +212,7 @@ final class ChatViewModel {
            }),
            case let .status(status) = message.payload,
            status.status != "processing" {
+            if case let .text(body)? = savedPayment(ref) { clearComposer(after: body) }
             clearPayment(ref)
             setUncertainPayment(nil)
             pendingMessage = nil
@@ -319,10 +327,21 @@ final class ChatViewModel {
         UserDefaults.standard.set(data, forKey: paymentKey(ref))
     }
 
+    func replaceComposerText(_ text: String, inputMode: APIClient.Outgoing.InputMode = .text) {
+        self.inputMode = inputMode
+        input = text
+    }
+
+    private func clearComposer(after body: APIClient.Outgoing) {
+        if inputMode == body.inputMode && input.trimmingCharacters(in: .whitespacesAndNewlines) == body.text {
+            replaceComposerText("")
+        }
+    }
+
     func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !working, ready, !awaitingPayment, !text.isEmpty else { return }
-        let ref = APIClient.DraftRef.forReply(text, draft: conversation?.activeDraft)
+        let ref = inputMode == .text ? APIClient.DraftRef.forReply(text, draft: conversation?.activeDraft) : nil
         if let ref, let previous = savedPayment(ref) {
             if case let .text(body) = previous, body.text == text {
                 submit(body)
@@ -331,8 +350,8 @@ final class ChatViewModel {
             }
             return
         }
-        let body = pendingMessage.flatMap { $0.text == text ? $0 : nil }
-            ?? APIClient.Outgoing(clientMessageId: UUID(), text: text, draftRef: ref)
+        let body = pendingMessage.flatMap { $0.text == text && $0.inputMode == inputMode ? $0 : nil }
+            ?? APIClient.Outgoing(clientMessageId: UUID(), text: text, draftRef: ref, inputMode: inputMode)
         submit(body)
     }
 
@@ -350,7 +369,7 @@ final class ChatViewModel {
 
     func retryBankRead() {
         guard canRetryBankRead else { return }
-        input = "Повтори запрос"
+        replaceComposerText("Повтори запрос")
         send()
     }
 
@@ -369,7 +388,7 @@ final class ChatViewModel {
                     if case .clarification = message.payload { self.clearPayment(ref) }
                     else { self.finishPayment(message, ref: ref) }
                 }
-                if self.input.trimmingCharacters(in: .whitespacesAndNewlines) == body.text { self.input = "" }
+                self.clearComposer(after: body)
             } catch let APIError.staleDraft(current, text) {
                 if let ref = body.draftRef { self.clearPayment(ref) }
                 self.showConflict(current, previous: previous, text: text)
@@ -425,6 +444,7 @@ final class ChatViewModel {
               case let .status(status) = message.payload, status.status == "processing",
               let version = status.version else { return }
         let ref = APIClient.DraftRef(draftId: status.draftId, version: version)
+        guard uncertainPayment == nil || uncertainPayment == ref else { return }
         guard let attempt = savedPayment(ref) else {
             notice = "Повторите решение на устройстве, с которого отправили платёж."
             return
@@ -477,9 +497,7 @@ final class ChatViewModel {
                 case let .text(body):
                     reply = try await self.sendRequest(body)
                     self.pendingMessage = nil
-                    if self.input.trimmingCharacters(in: .whitespacesAndNewlines) == body.text {
-                        self.input = ""
-                    }
+                    self.clearComposer(after: body)
                 }
                 self.finishPayment(reply, ref: ref)
                 self.setUncertainPayment(nil)

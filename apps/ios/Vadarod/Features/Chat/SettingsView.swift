@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focus: Field?
+    @AppStorage("bubi.appearance") private var appearance = "system"
     @State private var fields: DemoSettings
     @State private var error: String?
     @State private var connecting = false
@@ -21,6 +22,13 @@ struct SettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
+                    Picker("Оформление", selection: $appearance) {
+                        Text("Как в системе").tag("system")
+                        Text("Светлое").tag("light")
+                        Text("Тёмное").tag("dark")
+                    }
+                    .padding(12)
+                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
                     VStack(alignment: .leading, spacing: 14) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Адрес демо-сервера").font(.subheadline.weight(.semibold))

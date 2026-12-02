@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 
 struct ConversationWorkspaceView: View {
     enum Section {
@@ -37,8 +38,8 @@ struct ConversationWorkspaceView: View {
                 FeedbackView(model: model, openSettings: openSettings)
                 switch section {
                 case .analytics:
-                    if let message = messages.last(where: { $0.kind == "forecast" }),
-                       case let .forecast(forecast) = message.payload {
+                    if let forecast = messages.reversed().lazy.compactMap(\.forecast).first {
+                        ForecastChart(forecast: forecast)
                         ForecastDetails(forecast: forecast)
                     } else if canShowEmptyState {
                         emptyPanel(
@@ -119,6 +120,47 @@ private struct DocumentSearch: ViewModifier {
     }
 }
 
+
+private struct ForecastChart: View {
+    let forecast: Forecast
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let expenses = forecast.items.sorted { $0.date < $1.date }
+        let points = expenses.enumerated().compactMap { index, item in
+            Double(item.amount).flatMap { $0.isFinite ? Point(id: index, date: item.date, amount: $0) : nil }
+        }
+        if !points.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Списания · " + forecast.currency).font(.headline)
+                Chart(points) { point in
+                    LineMark(x: .value("Порядок", point.id), y: .value("Сумма", point.amount))
+                    PointMark(x: .value("Порядок", point.id), y: .value("Сумма", point.amount))
+                        .accessibilityLabel(point.date)
+                        .accessibilityValue(point.amount.formatted() + " " + forecast.currency)
+                }
+                .chartXAxis {
+                    AxisMarks(values: points.count > 4 ? [0, points.count - 1] : points.map(\.id)) { value in
+                        AxisValueLabel {
+                            if let index = value.as(Int.self), let point = points.first(where: { $0.id == index }) {
+                                Text(String(point.date.suffix(5)))
+                            }
+                        }
+                    }
+                }
+                .foregroundStyle(theme.accent)
+                .frame(height: 154)
+            }
+            .foregroundStyle(theme.text).padding(16).glass()
+        }
+    }
+
+    private struct Point: Identifiable {
+        let id: Int
+        let date: String
+        let amount: Double
+    }
+}
 
 private struct ForecastDetails: View {
     let forecast: Forecast

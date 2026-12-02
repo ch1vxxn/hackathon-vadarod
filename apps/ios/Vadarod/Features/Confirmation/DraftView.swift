@@ -24,6 +24,11 @@ struct DraftView: View {
                         Label("Черновик платежа", systemImage: "doc.text")
                             .font(.title2.bold()).foregroundStyle(theme.accent)
 
+                        if draft.simulation == true || model.simulation {
+                            Label("Банковская симуляция", systemImage: "info.circle")
+                                .font(.subheadline).foregroundStyle(theme.textSecondary)
+                        }
+
                         Text(draft.amount + " " + draft.currency)
                             .font(.system(size: 42, weight: .bold, design: .rounded))
                             .foregroundStyle(theme.text)
@@ -32,6 +37,8 @@ struct DraftView: View {
                             field("Получатель", draft.recipientName)
                             field("Назначение", draft.purpose)
                             field("IBAN получателя", draft.recipientAccount)
+                            if let unp = draft.recipientUnp { field("УНП получателя", unp) }
+                            if let bic = draft.recipientBic { field("БИК получателя", bic) }
                             field("Счёт плательщика", draft.payerAccount)
                             field("Комиссия", draft.commission.map { $0 + " " + draft.currency } ?? "Неизвестна")
                             if let balance = draft.availableBalance {

@@ -34,7 +34,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(401, {})
         with lock:
             replies = list(histories.get(dialog, []))
-        if dialog.startswith("previous-"):
+        if dialog.startswith(("previous-", "failedCreate-")):
             old = message("Предыдущий диалог", "user")
             old["messageId"] = dialog
             replies = [old]
@@ -43,6 +43,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/bubi/v1/conversations":
             self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("Authorization", "").startswith("Bearer failedCreate-"):
+                return self.reply(503, {})
             return self.reply(201, {"conversationId": "created-" + str(uuid.uuid4())})
         dialog = self.path.split("/")[-2]
         scenario = dialog.split("-")[0]

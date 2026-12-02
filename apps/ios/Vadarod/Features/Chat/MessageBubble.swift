@@ -53,6 +53,9 @@ struct MessageBubble: View {
                         Spacer()
                         Text("v" + String(draft.version)).font(.caption).foregroundStyle(theme.textSecondary)
                     }
+                    if draft.simulation == true {
+                        Text("Банковская симуляция").font(.caption).foregroundStyle(theme.textSecondary)
+                    }
                     Text(draft.amount + " " + draft.currency).font(.title2.bold()).foregroundStyle(theme.text)
                     field("Получатель", draft.recipientName)
                     field("Назначение", draft.purpose)
@@ -137,6 +140,12 @@ struct MessageBubble: View {
             default: EmptyView()
             }
 
+            if let explainForecast {
+                Button("Почему?", action: explainForecast)
+                    .buttonStyle(SecondaryButton())
+                    .accessibilityIdentifier("trace-" + (message.traceId ?? ""))
+            }
+
             if let retry {
                 Button("Повторить запрос", action: retry)
                     .buttonStyle(SecondaryButton())
@@ -210,11 +219,7 @@ struct MessageBubble: View {
                     field(item.date + " · " + (item.label ?? "Поступление"), item.amount + " " + forecast.currency)
                 }
             }
-            if let explainForecast {
-                Button("Почему?", action: explainForecast)
-                    .buttonStyle(SecondaryButton())
-                    .accessibilityIdentifier("trace-" + (message.traceId ?? ""))
-            }
+
         }
     }
 

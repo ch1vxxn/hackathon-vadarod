@@ -68,16 +68,21 @@ struct APIClient: Sendable {
     }
 
     struct Outgoing: Codable, Sendable {
+        enum InputMode: String, Codable, Sendable {
+            case text, voice
+        }
+
         let clientMessageId: UUID
         let text: String
         let draftRef: DraftRef?
         private(set) var channel = "IOS"
-        private(set) var inputMode = "text"
+        let inputMode: InputMode
 
-        init(clientMessageId: UUID, text: String, draftRef: DraftRef?) {
+        init(clientMessageId: UUID, text: String, draftRef: DraftRef?, inputMode: InputMode = .text) {
             self.clientMessageId = clientMessageId
             self.text = text
-            self.draftRef = draftRef
+            self.inputMode = inputMode
+            self.draftRef = inputMode == .text ? draftRef : nil
         }
     }
 
