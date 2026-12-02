@@ -63,6 +63,9 @@ final class B2FailureTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Не удалось создать диалог. Сервер временно недоступен."].waitForExistence(timeout: 5))
         XCTAssertTrue(previous.isHittable)
         XCTAssertTrue(app.buttons["newChat"].isEnabled)
+        app.buttons["Повторить"].tap()
+        XCTAssertTrue(app.staticTexts["Чем помочь вашему бизнесу?"].waitForExistence(timeout: 8))
+        XCTAssertFalse(previous.exists)
     }
 
     private func send(_ text: String, in app: XCUIApplication) throws -> XCUIElement {

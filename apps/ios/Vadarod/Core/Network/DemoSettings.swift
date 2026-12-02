@@ -53,8 +53,9 @@ struct DemoSettings: Equatable, Sendable {
     }
 
     var url: URL? {
-        guard let c = URLComponents(string: address), ["http", "https"].contains(c.scheme),
+        guard var c = URLComponents(string: address), ["http", "https"].contains(c.scheme),
               c.host?.isEmpty == false, c.user == nil, c.password == nil, c.query == nil, c.fragment == nil else { return nil }
+        if c.path.isEmpty || c.path == "/" { c.path = "/bubi/v1" }
         return c.url
     }
 }

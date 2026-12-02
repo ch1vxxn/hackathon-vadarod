@@ -7,6 +7,7 @@ import Speech
 @MainActor
 @Observable
 final class ChatDictation {
+    var requestingPermission: Bool { attempt != nil && !isListening && !isFinishing }
     private(set) var isListening = false
     private(set) var isFinishing = false
     private(set) var notice: String?

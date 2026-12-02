@@ -37,6 +37,8 @@ struct SettingsView: View {
                                 .focused($focus, equals: .address)
                                 .accessibilityLabel("Адрес демо-сервера")
                                 .accessibilityIdentifier("server")
+                            Text("Если B9 запущен на другом компьютере, укажите его адрес Wi-Fi и порт 8000.")
+                                .font(.footnote).foregroundStyle(theme.textSecondary)
                         }
 
                         Divider()
@@ -109,6 +111,14 @@ struct SettingsView: View {
             focus = .address
             return
         }
+        #if !targetEnvironment(simulator)
+        if let host = candidate.url?.host?.lowercased(),
+           ["localhost", "::1", "[::1]"].contains(host) || host.hasPrefix("127.") {
+            error = "Этот адрес ведёт на сам iPhone. Укажите адрес компьютера с B9."
+            focus = .address
+            return
+        }
+        #endif
         guard !candidate.token.isEmpty else {
             error = "Вставьте токен демо-сессии."
             focus = .token
@@ -120,7 +130,7 @@ struct SettingsView: View {
         Task {
             defer { connecting = false }
             do {
-                try await model.connect(candidate)
+                try await model.connect(candidate) { fields.conversationID = $0 }
                 dismiss()
             } catch let failure as APIError {
                 self.error = failure.notice

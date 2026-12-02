@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-enum Route: Hashable { case draft(String), documents }
+enum Route: Hashable { case draft(String), analytics, documents }
 
 struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -63,7 +63,7 @@ struct RootView: View {
         }
         .tint(Theme.palette(for: colorScheme).accent)
         .sheet(isPresented: $settingsOpen) { SettingsView(model: model) }
-        .sheet(isPresented: $profileOpen) { ProfileView() }
+        .sheet(isPresented: $profileOpen) { ProfileView(model: model) }
         .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
         .withTheme()
         .task(id: phase) {
@@ -78,7 +78,10 @@ struct RootView: View {
             ChatView(
                 model: model,
                 openMenu: { setHistory(open: true) },
-                newChat: { model.newChat() },
+                newChat: {
+                    if model.settings.token.isEmpty || model.settings.url == nil { settingsOpen = true }
+                    else { model.newChat() }
+                },
                 openSettings: { settingsOpen = true },
                 openDraft: { path.append(.draft($0)) }
             )
@@ -88,15 +91,18 @@ struct RootView: View {
                 switch route {
                 case let .draft(id):
                     DraftView(model: model, draftID: id)
-                case .documents:
+                case .analytics, .documents:
                     ConversationWorkspaceView(
                         model: model,
+                        section: route == .analytics ? .analytics : .documents,
                         openSettings: { settingsOpen = true },
                         ask: { prompt in
                             model.replaceComposerText(prompt)
                             path.removeAll()
+                            model.send()
                         }
                     )
+                    .task { model.refresh() }
                 }
             }
         }
@@ -114,6 +120,7 @@ struct RootView: View {
                         model.openSession(id)
                     },
                     openSettings: { setHistory(open: false); settingsOpen = true },
+                    openAnalytics: { setHistory(open: false); path.append(.analytics) },
                     openDocuments: { setHistory(open: false); path.append(.documents) },
                     openProfile: { setHistory(open: false); profileOpen = true },
                     close: { setHistory(open: false) }

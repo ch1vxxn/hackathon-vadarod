@@ -36,7 +36,12 @@ struct ChatView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if model.conversation?.messages.isEmpty != false {
-                            WelcomeMini(select: { model.replaceComposerText($0); startComposing() })
+                            WelcomeMini(select: { prompt in
+                                model.replaceComposerText(prompt)
+                                sendComposer()
+                            })
+                                .disabled(model.working || model.offline || model.awaitingPayment
+                                          || (!model.ready && model.state != .idle))
                                 .padding(.top, 16)
                         }
                         ForEach(model.conversation?.messages ?? []) { message in
@@ -97,7 +102,7 @@ struct ChatView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ChatComposer(
                 model: model, composing: $composing, send: sendComposer,
-                listening: dictation.isListening, finishing: dictation.isFinishing, toggleVoice: toggleVoice
+                requestingPermission: dictation.requestingPermission, listening: dictation.isListening, finishing: dictation.isFinishing, toggleVoice: toggleVoice
             )
         }
         .background { HomeBackground() }
@@ -108,6 +113,7 @@ struct ChatView: View {
     }
 
     private var activity: (title: String, icon: String, animated: Bool)? {
+        if dictation.requestingPermission { return ("Запрашиваем доступ к микрофону…", "mic", false) }
         if dictation.isListening { return ("Слушаю…", "waveform", true) }
         if dictation.isFinishing { return ("Обрабатываю запись…", "waveform", true) }
         if model.sendingMessage { return ("Думаю…", "ellipsis.bubble", true) }
@@ -130,7 +136,9 @@ struct ChatView: View {
     }
 
     private func toggleVoice() {
-        if dictation.isListening {
+        if dictation.requestingPermission {
+            dictation.stop()
+        } else if dictation.isListening {
             dictation.finish()
         } else {
             composing = false
@@ -143,8 +151,8 @@ struct ChatView: View {
 
     private func sendComposer() {
         dictation.stop()
-        if model.state == .setup { showSettings() }
-        else { model.send() }
+        if model.state == .idle { showSettings() }
+        else { composing = false; model.send() }
     }
 
     private func explanation(for message: Message) -> (() -> Void)? {
@@ -209,7 +217,7 @@ struct ChatView: View {
                     .emeraldSurface(Circle(), material: .ultraThinMaterial)
             }
             .accessibilityLabel("Новый диалог").accessibilityIdentifier("newChat")
-            .disabled(model.working)
+            .disabled(model.working || model.offline)
         }
         .buttonStyle(PressFeedbackStyle())
         .padding(.horizontal, 20).padding(.vertical, 8)
@@ -232,6 +240,7 @@ private struct ChatComposer: View {
     @Bindable var model: ChatViewModel
     var composing: FocusState<Bool>.Binding
     let send: () -> Void
+    let requestingPermission: Bool
     let listening: Bool
     let finishing: Bool
     let toggleVoice: () -> Void
@@ -248,12 +257,12 @@ private struct ChatComposer: View {
                 .padding(.vertical, 11)
                 .frame(minHeight: 46, alignment: .leading)
                 .layoutPriority(1)
-                .disabled(listening || finishing)
+                .disabled(requestingPermission || listening || finishing)
 
             Button(action: toggleVoice) {
-                EmeraldIcon(symbol: listening ? "stop.fill" : "mic")
+                EmeraldIcon(symbol: requestingPermission || listening ? "stop.fill" : "mic")
             }
-            .accessibilityLabel(listening ? "Остановить запись" : "Голосовой ввод")
+            .accessibilityLabel(requestingPermission ? "Отменить голосовой ввод" : listening ? "Остановить запись" : "Голосовой ввод")
             .accessibilityIdentifier("voiceInput")
             .disabled(finishing)
 
@@ -261,8 +270,8 @@ private struct ChatComposer: View {
                 EmeraldIcon(symbol: "arrow.up", emphasized: true)
             }
             .accessibilityLabel("Отправить")
-            .disabled(listening || finishing || model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                      || (!model.ready && model.state != .setup) || model.working || model.awaitingPayment)
+            .disabled(requestingPermission || listening || finishing || model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      || (!model.ready && model.state != .idle) || model.working || model.awaitingPayment)
         }
         .buttonStyle(PressFeedbackStyle())
         .padding(.leading, 17).padding(.trailing, 7).padding(.vertical, 7)
@@ -277,7 +286,7 @@ struct WelcomeMini: View {
     let select: (String) -> Void
     @Environment(\.theme) var theme
     private let prompts = [
-        ("list.bullet.rectangle", "Оплатить счёт", "Повтори последнюю оплату Альфе на 1 000 BYN"),
+        ("list.bullet.rectangle", "Оплатить счёт", "Хочу оплатить счёт"),
         ("building.columns", "Уплатить налоги", "Хочу уплатить налоги"),
         ("person.2", "Выплатить зарплату", "Хочу выплатить зарплату"),
         ("arrow.left.arrow.right", "Перевести себе", "Хочу перевести себе деньги")
@@ -305,58 +314,19 @@ struct WelcomeMini: View {
     }
 
     private var hero: some View {
-        Group {
-            if typeSize <= .large {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        heroCopy(sideBySide: true).frame(width: 152, alignment: .leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        StartOrbView(diameter: 84, showsOrbit: true)
-                            .frame(width: 105, height: 126)
-                    }
-                    stackedHero
-                }
-            } else {
-                stackedHero
-            }
-        }
-        .padding(22)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            ZStack {
-                LinearGradient(colors: [Theme.color(0x092c24), Theme.color(0x0b483a), Theme.color(0x187a57)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                RadialGradient(colors: [Theme.color(0x13755d), .clear], center: .bottomTrailing,
-                               startRadius: 0, endRadius: 190)
-                EmeraldRays(strength: 1.05)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 28))
-        .shadow(color: Theme.color(0x082f28).opacity(0.23), radius: 16, y: 8)
-    }
-
-    private var stackedHero: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            StartOrbView(diameter: 94, showsOrbit: true)
-                .frame(maxWidth: .infinity)
-                .frame(height: 126)
-            heroCopy(sideBySide: false).frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func heroCopy(sideBySide: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("BUBI ASSISTANT", systemImage: "circle.fill")
-                .font(.caption2.weight(.bold)).tracking(1)
-                .foregroundStyle(Theme.color(0xb4f2ce))
-            Text("Чем помочь вашему бизнесу?").font((sideBySide ? Font.title2 : .title).weight(.bold))
-                .foregroundStyle(Theme.color(0xf7fff9))
+        VStack(spacing: 10) {
+            StartOrbView(diameter: 122, showsOrbit: true)
+                .frame(height: 144)
+                .accessibilityHidden(true)
+            Text("Чем помочь вашему бизнесу?")
+                .font(.title2.bold()).foregroundStyle(theme.text)
                 .accessibilityAddTraits(.isHeader)
             Text("Платежи, документы и финансы в одном чате.")
-                .font(.subheadline)
-                .foregroundStyle(Theme.color(0xd1e6db))
+                .font(.subheadline).foregroundStyle(theme.textSecondary)
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
     }
 
     private func actionCard(icon: String, title: String) -> some View {

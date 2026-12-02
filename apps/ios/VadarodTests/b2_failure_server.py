@@ -43,8 +43,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/bubi/v1/conversations":
             self.rfile.read(int(self.headers["Content-Length"]))
-            if self.headers.get("Authorization", "").startswith("Bearer failedCreate-"):
-                return self.reply(503, {})
+            session = self.headers.get("Authorization", "")
+            if session.startswith("Bearer failedCreate-"):
+                with lock:
+                    first = session not in attempts
+                    attempts[session] = True
+                if first:
+                    return self.reply(503, {})
             return self.reply(201, {"conversationId": "created-" + str(uuid.uuid4())})
         dialog = self.path.split("/")[-2]
         scenario = dialog.split("-")[0]

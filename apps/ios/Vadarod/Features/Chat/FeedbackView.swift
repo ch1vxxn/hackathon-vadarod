@@ -13,11 +13,15 @@ struct FeedbackView: View {
                     .frame(maxWidth: .infinity).glass()
             }
             switch model.state {
-            case .setup:
+            case .idle:
                 Button("Подключить демо-сессию", action: openSettings)
                     .font(.subheadline).tint(theme.accent)
             case .loading:
-                ProgressView(model.sendingMessage ? "Буби готовит ответ…" : "Обновление диалога…").font(.caption).tint(theme.accent)
+                ProgressView("Обновление диалога…").font(.caption).tint(theme.accent)
+            case .sending:
+                ProgressView("Буби готовит ответ…").font(.caption).tint(theme.accent)
+            case .processing:
+                ProgressView("Проверяем решение по черновику…").font(.caption).tint(theme.accent)
             case let .failed(text):
                 if !model.offline || text != APIError.offline.notice {
                     Text(text).font(.subheadline).foregroundStyle(theme.textSecondary)
@@ -26,7 +30,7 @@ struct FeedbackView: View {
                     Button("Повторить", action: model.retry).disabled(model.offline).tint(theme.accent)
                     Button("Настройки", action: openSettings).tint(theme.accent)
                 }
-            case .content, .empty:
+            case .loaded, .success:
                 if model.hasPendingMessage && !model.awaitingPayment {
                     Button("Повторить отправку", action: model.retry).disabled(model.offline).tint(theme.accent)
                 }

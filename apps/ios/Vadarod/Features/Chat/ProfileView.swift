@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProfileView: View {
+    let model: ChatViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
@@ -20,12 +21,13 @@ struct ProfileView: View {
                         .overlay(Circle().stroke(palette.glassBorder, lineWidth: 1))
                         .accessibilityHidden(true)
 
-                    Text("Профиль появится позже")
+                    Text("Демо-сессия BUBI")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(palette.text)
                         .multilineTextAlignment(.center)
 
-                    Text("Авторизация и персональные данные пока не используются.")
+                    Text(model.settings.url?.host ?? "Сервер не настроен")
+                    Text(model.conversation.map { "Диалог · " + $0.conversationId } ?? "Диалог не загружен")
                         .font(.subheadline)
                         .foregroundStyle(palette.textSecondary)
                         .multilineTextAlignment(.center)
@@ -38,7 +40,6 @@ struct ProfileView: View {
                     fallback: palette.glassFallback,
                     border: palette.glassBorder
                 )
-                .accessibilityElement(children: .combine)
                 .padding(.horizontal, 24)
 
                 Spacer()

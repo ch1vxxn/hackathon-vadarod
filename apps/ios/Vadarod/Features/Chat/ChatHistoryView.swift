@@ -4,6 +4,7 @@ struct ChatHistoryView: View {
     let model: ChatViewModel
     let openSession: (String) -> Void
     let openSettings: () -> Void
+    let openAnalytics: () -> Void
     let openDocuments: () -> Void
     let openProfile: () -> Void
     let close: () -> Void
@@ -15,6 +16,7 @@ struct ChatHistoryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
+                menu("Аналитика", "chart.xyaxis.line", "workspaceAnalytics", openAnalytics)
                 menu("Документы", "doc.on.doc", "workspaceDocuments", openDocuments)
                 menu("Настройки", "gearshape", "workspaceSettings", openSettings)
                 Text("Чаты").font(.headline).foregroundStyle(palette.text)
@@ -103,7 +105,7 @@ struct ChatHistoryView: View {
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(palette.text)
 
-            Text("Диалоги появятся здесь после первого сообщения.")
+            Text("Создайте диалог кнопкой «+» в чате.")
                 .font(.subheadline)
                 .foregroundStyle(palette.textSecondary)
                 .multilineTextAlignment(.center)

@@ -11,11 +11,11 @@ struct ChatSession: Codable, Identifiable, Equatable {
 
 @MainActor @Observable
 final class ChatViewModel {
-    enum State: Equatable { case setup, loading, empty, content, failed(String) }
+    enum State: Equatable { case idle, loading, loaded, sending, processing, success, failed(String) }
     var settings = DemoSettings.load()
     var input = ""
     private var inputMode = APIClient.Outgoing.InputMode.text
-    var state = State.setup
+    var state = State.idle
     private(set) var conversation: Conversation? {
         didSet {
             if conversation == nil { snapshot = nil }
@@ -32,13 +32,13 @@ final class ChatViewModel {
     private var busy = false
     private var isConnecting = false
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
-    private var needsRefresh = false
+    private var retryCreate = false
     private var pathMonitor: NWPathMonitor?
     private(set) var offline = false
-    private(set) var sendingMessage = false
+    var sendingMessage: Bool { state == .sending }
     private(set) var sessions: [ChatSession] = []
     private static let sessionsKey = "chatSessions.v1"
-    var ready: Bool { !offline && (state == .content || state == .empty) }
+    var ready: Bool { !offline && (state == .loaded || state == .success) }
     var hasPendingMessage: Bool { pendingMessage != nil }
     var working: Bool { busy || isConnecting }
 
@@ -57,7 +57,7 @@ final class ChatViewModel {
 
     private func rememberCurrentChat() {
         let id = conversation?.conversationId ?? settings.conversationID
-        guard !id.isEmpty, let messages = conversation?.messages, !messages.isEmpty else { return }
+        guard !id.isEmpty, let messages = conversation?.messages else { return }
         let existing = sessions.firstIndex { $0.id == id }
         let title = messages.first { $0.role == "user" }?.text
             ?? existing.map { sessions[$0].title }
@@ -71,7 +71,7 @@ final class ChatViewModel {
 
     func newChat() {
         guard !working, !settings.token.isEmpty, settings.url != nil else { return }
-        let previousState = state
+        retryCreate = false
         run {
             var session = self.settings
             do {
@@ -79,9 +79,9 @@ final class ChatViewModel {
                 session.conversationID = try reply.decode(APIClient.NewConversation.self).conversationId
                 self.activate(session)
             } catch {
-                self.state = previousState
-                let error = error as? APIError ?? .decoding
-                self.notice = "Не удалось создать диалог. " + error.notice
+                self.retryCreate = true
+                let failure = error as? APIError ?? .decoding
+                self.state = .failed("Не удалось создать диалог. " + failure.notice)
                 return
             }
             try await self.readConversation()
@@ -90,7 +90,7 @@ final class ChatViewModel {
 
     func openSession(_ id: String) {
         guard !working else { return }
-        if id == settings.conversationID, conversation != nil { return }
+        if id == settings.conversationID, conversation != nil, ready { return }
         var session = settings
         session.conversationID = id
         activate(session)
@@ -103,6 +103,7 @@ final class ChatViewModel {
         conversation = nil
         replaceComposerText("")
         pendingMessage = nil
+        retryCreate = false
         notice = nil
         uncertainPayment = loadUncertainPayment()
         draftChanges = []
@@ -125,11 +126,10 @@ final class ChatViewModel {
         pathMonitor = monitor
     }
 
-    func connect(_ candidate: DemoSettings) async throws {
+    func connect(_ candidate: DemoSettings, createdDialog: (String) -> Void) async throws {
         guard candidate.url != nil, !candidate.token.isEmpty else { throw APIError.settings }
         guard !isConnecting, !busy || refreshTask != nil else { throw APIError.operationInProgress }
         isConnecting = true
-        needsRefresh = false
         defer { isConnecting = false }
 
         if let refreshTask {
@@ -142,17 +142,22 @@ final class ChatViewModel {
         if verified.conversationID.isEmpty {
             let created = try await api.request(["conversations"], body: Data("{}".utf8))
             verified.conversationID = try created.decode(APIClient.NewConversation.self).conversationId
+            createdDialog(verified.conversationID)
         }
         let (fresh, result) = try await loadConversation(using: verified)
         try verified.save()
+        let firstConnection = settings.token.isEmpty || settings.url == nil
+        let composer = (input, inputMode)
         activate(verified)
+        if firstConnection { replaceComposerText(composer.0, inputMode: composer.1) }
         applyConversation(fresh, result: result)
+        state = .loaded
     }
 
     func refresh() {
         guard !isConnecting else { return }
-        guard !settings.token.isEmpty, settings.url != nil else { state = .setup; return }
-        guard !busy else { needsRefresh = true; return }
+        guard !settings.token.isEmpty, settings.url != nil else { state = .idle; return }
+        guard !busy, !retryCreate else { return }
         run(isRefresh: true) { try await self.readConversation() }
     }
 
@@ -219,7 +224,6 @@ final class ChatViewModel {
             notice = "Статус платежа обновлён."
         }
         if simulation != result.simulation { simulation = result.simulation }
-        state = fresh.messages.isEmpty ? .empty : .content
         guard snapshotChanged else { return }
         rememberCurrentChat()
         if let saved = cache() {
@@ -238,28 +242,25 @@ final class ChatViewModel {
         return try? context?.fetch(FetchDescriptor<HistoryCache>(predicate: #Predicate { $0.key == key })).first
     }
 
-    private func run(isRefresh: Bool = false, _ operation: @escaping @MainActor () async throws -> Void) {
-        let stateAfterCancellation: State = state == .loading
-            ? .failed("Обновление диалога прервано. Повторите попытку.")
-            : state
+    private func run(_ phase: State = .loading, isRefresh: Bool = false,
+                     _ operation: @escaping @MainActor () async throws -> Void) {
+        let previous = state
         busy = true
-        state = .loading
+        state = phase
         let task = Task {
             defer {
                 if isRefresh { refreshTask = nil }
                 busy = false
-                if needsRefresh {
-                    needsRefresh = false
-                    refresh()
-                }
             }
 
             do {
                 try Task.checkCancellation()
                 try await operation()
+                try Task.checkCancellation()
+                if state == phase { state = isRefresh ? .loaded : .success }
             } catch {
                 if Task.isCancelled {
-                    state = stateAfterCancellation
+                    state = previous
                     return
                 }
                 let error = error as? APIError ?? .decoding
@@ -268,7 +269,7 @@ final class ChatViewModel {
                     if let saved = cache() { context?.delete(saved); try? context?.save() }
                     conversation = nil
                     pendingMessage = nil
-                case .network, .offline, .timeout:
+                case .unreachable, .network, .offline, .timeout:
                     guard conversation == nil else { break }
                     let cacheKey = settings.cacheKey
                     if let bytes = cache()?.bytes {
@@ -276,11 +277,10 @@ final class ChatViewModel {
                             try? JSONDecoder().decode(Conversation.self, from: bytes)
                         }.value
                         guard !Task.isCancelled else {
-                            state = stateAfterCancellation
+                            state = previous
                             return
                         }
-                        guard conversation == nil, settings.cacheKey == cacheKey else { return }
-                        conversation = restored
+                        if conversation == nil, settings.cacheKey == cacheKey { conversation = restored }
                     }
                 default: break
                 }
@@ -357,7 +357,8 @@ final class ChatViewModel {
 
     func retry() {
         guard !working, !offline else { return }
-        if awaitingPayment { refresh() }
+        if retryCreate { newChat() }
+        else if awaitingPayment { refresh() }
         else if let pendingMessage { submit(pendingMessage) }
         else { refresh() }
     }
@@ -379,9 +380,7 @@ final class ChatViewModel {
         draftChanges = []
         pendingMessage = body
         notice = nil
-        sendingMessage = true
-        run {
-            defer { self.sendingMessage = false }
+        run(.sending) {
             do {
                 let message = try await self.sendRequest(body)
                 if let ref = body.draftRef {
@@ -468,22 +467,41 @@ final class ChatViewModel {
         draftChanges = []
         savePayment(attempt, ref: ref)
         notice = nil
-        run {
-            if reconcile {
+        run(.processing) {
+            if reconcile || messageID != nil {
                 try await self.readConversation()
-                guard self.savedPayment(ref) != nil else { return }
-            }
-            if let messageID {
-                try await self.readConversation()
-                guard let latest = self.conversation?.messages.first(where: { $0.id == messageID }),
-                      case let .status(status) = latest.payload else {
-                    self.notice = "Последний статус платежа недоступен. Обновите диалог."
-                    return
+                guard self.savedPayment(ref) != nil, let fresh = self.conversation else { return }
+                let latest = fresh.messages.last { message in
+                    guard case let .status(status) = message.payload else { return false }
+                    return status.draftId == ref.draftId && status.version == ref.version
                 }
-                guard status.status == "processing" else {
-                    self.clearPayment(ref)
-                    self.setUncertainPayment(nil)
-                    return
+                if let latest, case let .status(status) = latest.payload {
+                    if status.status != "processing" {
+                        self.clearPayment(ref)
+                        self.setUncertainPayment(nil)
+                        self.notice = latest.text
+                        return
+                    }
+                    guard latest.allowedActions.contains("retry"), messageID == nil || messageID == latest.id else {
+                        self.notice = "Банк обрабатывает поручение. Обновите статус позже."
+                        return
+                    }
+                } else {
+                    let decision: String
+                    switch attempt {
+                    case let .button(body): decision = body.decision
+                    case let .text(body):
+                        decision = body.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("нет") ? "cancel" : "confirm"
+                    }
+                    guard messageID == nil, let active = fresh.activeDraft,
+                          active.draftId == ref.draftId, active.version == ref.version,
+                          fresh.actions(for: active).contains(decision) else {
+                        self.clearPayment(ref)
+                        self.setUncertainPayment(nil)
+                        self.pendingMessage = nil
+                        self.notice = "Действие больше недоступно. Проверьте актуальный черновик."
+                        return
+                    }
                 }
             }
 

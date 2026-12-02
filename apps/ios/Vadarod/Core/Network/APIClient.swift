@@ -1,19 +1,21 @@
 import Foundation
+import OSLog
 
 enum APIError: Error {
-    case settings, operationInProgress, decoding, network, offline, timeout, insecureConnection, unauthorized, notFound, server(Int, String?)
+    case unreachable, settings, operationInProgress, decoding, network, offline, timeout, insecureConnection, unauthorized, notFound, server(Int, String?)
 
     case staleDraft(Draft, String?)
 
     var needsPaymentReconciliation: Bool {
         switch self {
-        case .network, .offline, .timeout, .decoding, .server(500...599, _): true
+        case .unreachable, .network, .offline, .timeout, .decoding, .server(500...599, _): true
         default: false
         }
     }
 
     var notice: String {
         switch self {
+        case .unreachable: "Сервер недоступен. Проверьте адрес компьютера с B9, порт и доступ к локальной сети."
         case .settings: "Проверьте адрес демо-сервера и токен в настройках."
         case .operationInProgress: "Дождитесь завершения отправки или операции с черновиком и повторите подключение."
         case .unauthorized: "Демо-сессия истекла. Обновите токен в настройках."
@@ -32,6 +34,7 @@ enum APIError: Error {
 }
 
 struct APIClient: Sendable {
+    private static let log = Logger(subsystem: "com.vadarod.bubi", category: "API")
     private static let getSession = makeSession(idleTimeout: 15, resourceTimeout: 30)
     private static let postSession = makeSession(idleTimeout: 45, resourceTimeout: 90)
 
@@ -39,6 +42,7 @@ struct APIClient: Sendable {
 
     private static func makeSession(idleTimeout: TimeInterval, resourceTimeout: TimeInterval) -> URLSession {
         let configuration = URLSessionConfiguration.default
+        configuration.waitsForConnectivity = false
         configuration.timeoutIntervalForRequest = idleTimeout
         configuration.timeoutIntervalForResource = resourceTimeout
         return URLSession(configuration: configuration)
@@ -47,8 +51,12 @@ struct APIClient: Sendable {
     struct Reply: Sendable {
         let bytes: Data
         let simulation: Bool
+        let route: String
         func decode<T: Decodable>(_ type: T.Type) throws -> T {
-            do { return try JSONDecoder().decode(type, from: bytes) } catch { throw APIError.decoding }
+            do { return try JSONDecoder().decode(type, from: bytes) } catch {
+                APIClient.log.error("Decode failed: \(route, privacy: .public), model \(String(describing: type), privacy: .public)")
+                throw APIError.decoding
+            }
         }
     }
     struct NewConversation: Decodable { let conversationId: String }
@@ -120,14 +128,43 @@ struct APIClient: Sendable {
         let bytes: Data
         let response: URLResponse
         let session = body == nil ? Self.getSession : Self.postSession
+        // Only log endpoint templates. IDs are hashed by OSLog; no URL, payload or headers.
+        let route = "/" + path.enumerated().map { $0.offset == 1 ? ":id" : $0.element }.joined(separator: "/")
+        let dialog = path.first == "conversations" && path.count > 1 ? path[1] : ""
+        let method = request.httpMethod ?? ""
+        let started = ContinuousClock.now
+        Self.log.info("\(method, privacy: .public) \(route, privacy: .public) dialog=\(dialog, privacy: .private(mask: .hash))")
+        defer {
+            let duration = String(describing: started.duration(to: .now))
+            Self.log.info("\(method, privacy: .public) \(route, privacy: .public) duration=\(duration, privacy: .public)")
+        }
         do { (bytes, response) = try await session.data(for: request) }
-        catch let error as URLError where error.code == .appTransportSecurityRequiresSecureConnection { throw APIError.insecureConnection }
-        catch let error as URLError where error.code == .timedOut { throw APIError.timeout }
-        catch let error as URLError where error.code == .notConnectedToInternet { throw APIError.offline }
-        catch { throw APIError.network }
+        catch let error as URLError {
+            Self.log.error("\(route, privacy: .public) URLSession error=\(error.code.rawValue, privacy: .public)")
+            switch error.code {
+            case .cancelled: throw CancellationError()
+            case .appTransportSecurityRequiresSecureConnection: throw APIError.insecureConnection
+            case .timedOut: throw APIError.timeout
+            case .notConnectedToInternet: throw APIError.offline
+            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: throw APIError.unreachable
+            default: throw APIError.network
+            }
+        }
         guard let http = response as? HTTPURLResponse else { throw APIError.network }
+        Self.log.info("\(route, privacy: .public) HTTP \(http.statusCode, privacy: .public)")
+        if http.statusCode >= 400 {
+            struct Failure: Decodable {
+                struct Detail: Decodable { let code: String? }
+                let data, error: Detail?
+            }
+            if let error = try? JSONDecoder().decode(Failure.self, from: bytes),
+               let code = error.data?.code ?? error.error?.code,
+               code.range(of: "^[A-Z][A-Z_]{1,63}$", options: .regularExpression) != nil {
+                Self.log.error("\(route, privacy: .public) backend=\(code, privacy: .public)")
+            }
+        }
         switch http.statusCode {
-        case 200...299: return Reply(bytes: bytes, simulation: http.value(forHTTPHeaderField: "X-BUBI-Simulation") == "fixtures")
+        case 200...299: return Reply(bytes: bytes, simulation: http.value(forHTTPHeaderField: "X-BUBI-Simulation") == "fixtures", route: route)
         case 401: throw APIError.unauthorized
         case 403, 404: throw APIError.notFound
         default:
