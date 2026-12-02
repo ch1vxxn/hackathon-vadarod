@@ -22,7 +22,7 @@ from app.legal_workflow import legal_reply
 from app.local_chat import LocalChat
 from app.models import Conversation, ConversationTurn, PaymentDecision
 from app.payment_input import PaymentContext, PaymentInput, parse_payment
-from app.payment_workflow import last_executed_payment, payment_reply
+from app.payment_workflow import active_draft, last_executed_payment, payment_reply
 
 _FINANCIAL = re.compile(
     r"\b(?:плат[её]ж|оплат|перевод|деньг|денег|расход|аренд|сч[её]т|остат|баланс"
@@ -35,6 +35,14 @@ _TRANSFER_REQUEST = re.compile(r"^(?:пожалуйста[,\s]+)?перевед�
 _COMMAND_SIGNAL = re.compile(
     r"\b(?:подним|най|ищ|посмотр|покаж|отыщ|достан|собер|созд|сдела|сформ|оформ|подготов"
     r"|поправ|измени|поменя|исправ|перечисл|хочу|нужно|нужен|последн|спрогноз|прогноз|хватит)\w*"
+)
+_OUT_OF_SCOPE = (
+    "Я помогаю с платежами, прогнозом остатка и справкой для предпринимателя."
+)
+_OFF_TOPIC = re.compile(
+    r"^(?:пожалуйста[,\s]*)?(?:(?:расскажи|напиши|придумай)\w*\s+(?:мне\s+)?"
+    r"(?:анекдот|шутк|стих|сказк)\w*|(?:покажи|скажи|дай)\w*\s+(?:прогноз\s+)?погод\w*"
+    r"|какая\s+(?:сегодня\s+|завтра\s+)?погод\w*)\b"
 )
 _UNAVAILABLE_OPERATION = "Эта операция пока недоступна в Буби. Можно найти платёж, подготовить черновик или рассчитать прогноз."
 _INFORMATION = re.compile(
@@ -231,6 +239,8 @@ async def _free_chat(
     if model is not None:
         result = await model.reply(text, await _chat_history(session, conversation))
     if result is not None:
+        if result.category == "out_of_scope":
+            return _message(trace, "assistant_text", _OUT_OF_SCOPE)
         if result.category == "unsupported_operation":
             return _message(trace, "error", _UNAVAILABLE_OPERATION)
         if result.category == "clarification" and result.text:
@@ -265,13 +275,20 @@ async def route_chat(
     legal = await legal_reply(session, conversation, bank, model, text, trace)
     if legal is not None:
         return legal
-
+    if _OFF_TOPIC.match(command):
+        return _message(trace, "assistant_text", _OUT_OF_SCOPE)
     if not forecast_intent(text) and not _INFORMATION.match(command):
         disbursement = await disbursement_reply(
             session, conversation, bank, text, trace
         )
         if disbursement is not None:
             return disbursement
+
+    unavailable = _unsupported(command)
+    if unavailable and not _INFORMATION.match(command.strip('«"')):
+        return _message(
+            trace, "error", f"Операция «{unavailable}» пока недоступна в Буби."
+        )
 
     payment = (
         PaymentContext.model_validate(conversation.payment_context)
@@ -308,12 +325,23 @@ async def route_chat(
         )
         and re.search(r"\b(?:плат[её]ж|оплат)\w*", command)
     )
+    if (
+        forecast
+        and forecast.waiting
+        and re.fullmatch(r"до\s+[\w. -]+[.!]?", command)
+        and parse_forecast(text, now_minsk().date(), forecast).until
+    ):
+        reply = await forecast_reply(session, conversation, bank, text, trace)
+        if reply is not None:
+            return reply
     executed: PaymentDecision | None = None
     decision = None
     if isinstance(model, LocalChat) or repeat_request:
         executed = await last_executed_payment(session, conversation)
     if isinstance(model, LocalChat):
+        draft = await active_draft(session, conversation)
         state = (
+            f"Активный черновик: {'есть' if draft else 'нет'}. "
             f"Исполненный платёж в этом диалоге: {'есть' if executed else 'нет'}. "
             f"Исходный платёж найден ранее: {'да' if payment and payment.source_document_id else 'нет'}. "
             f"Ожидающая операция: {payment.intent if payment and payment.missing else 'нет'}. "
@@ -339,11 +367,6 @@ async def route_chat(
         return await _free_chat(
             session, conversation, model, text, trace, result=decision
         )
-    unavailable = _unsupported(command)
-    if unavailable:
-        return _message(
-            trace, "error", f"Операция «{unavailable}» пока недоступна в Буби."
-        )
     transfer_request = parsed.intent == "draft" and bool(
         _TRANSFER_REQUEST.match(command) and (bank_request or parsed.amount is not None)
     )
@@ -368,7 +391,9 @@ async def route_chat(
             executed=executed,
         )
     if decision is not None:
-        if decision.category == "forecast":
+        if decision.category == "repeat" and executed is None:
+            return _message(trace, "clarification", "Какой платёж вы хотите повторить?")
+        if decision.category == "forecast" and (finance or forecast is not None):
             reply = await forecast_reply(
                 session,
                 conversation,
@@ -382,9 +407,10 @@ async def route_chat(
         if decision.category in {
             "chat",
             "clarification",
+            "out_of_scope",
             "unsupported_operation",
         } and not (
-            decision.category == "clarification"
+            decision.category in {"clarification", "out_of_scope"}
             and (bank_request or payment_followup)
             and not command.startswith("не ")
         ):
@@ -397,7 +423,9 @@ async def route_chat(
             "search_then_draft",
             "edit",
             "repeat",
-        }:
+        } and (
+            finance or payment_followup or (decision.category == "repeat" and executed)
+        ):
             # Follow-ups supply data for the pending operation instead of starting it over.
             keep_context = (
                 payment is not None

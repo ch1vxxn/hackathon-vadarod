@@ -9,9 +9,11 @@ from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.api.dependencies import Session
 from app.api.v1.bank import router as bank_router
 from app.api.v1.conversations import router as conversations_router
 from app.api.v1.drafts import router as drafts_router
@@ -84,6 +86,16 @@ app.include_router(bank_router)
 app.include_router(conversations_router)
 app.include_router(drafts_router)
 app.include_router(traces_router)
+
+
+@app.get("/healthz")
+async def health(request: Request, session: Session) -> dict[str, str]:
+    await session.execute(text("SELECT 1"))
+    connected = request.app.state.chat_model is not None
+    status = {"status": "ok", "chatProvider": "local" if connected else "disabled"}
+    if connected:
+        status["chatModel"] = get_settings().bubi_chat_model
+    return status
 
 
 @app.middleware("http")
