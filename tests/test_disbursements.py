@@ -18,6 +18,7 @@ from app.models import Account, Client
     [
         ("Хочу перевести себе деньги", "500.00", "personal"),
         ("Хочу выплатить зарплату", "2750.00", "payroll"),
+        ("Хочу уплатить налоги", "350.00", "tax"),
     ],
 )
 async def test_disbursement_requires_sms_and_credits_exact_amounts(
@@ -32,9 +33,9 @@ async def test_disbursement_requires_sms_and_credits_exact_amounts(
     chat = await open_chat(client, auth)
     started = (await send(client, chat, auth, command)).json()
     assert started["kind"] == "clarification"
-    if operation == "personal":
+    if operation != "payroll":
         assert started["data"]["missing"] == ["amount"]
-        await send(client, chat, auth, "500 BYN")
+        await send(client, chat, auth, f"{amount} BYN")
     else:
         assert started["data"]["missing"] == ["employee"]
         assert len(started["data"]["payrollOptions"]) == 4
@@ -62,6 +63,26 @@ async def test_disbursement_requires_sms_and_credits_exact_amounts(
         assert explicit["kind"] == "draft"
         assert explicit["data"]["recipientAccount"] == config.personal.iban
 
+    if operation == "tax":
+        async with app.state.sessions() as session:
+            config = demo_configuration(await session.get(Client, owner))
+        assert config is not None and config.tax is not None
+        assert result["data"]["recipientAccount"] == config.tax.iban
+        assert result["data"]["purpose"] == config.tax.purpose
+        for unsupported_request, code in (
+            ("Уплати НДС на 350 BYN с первого счёта", "UNSUPPORTED_OPERATION"),
+            (
+                "Уплати налог за 3 квартал 2026 года на 350 BYN",
+                "TAX_PERIOD_UNAVAILABLE",
+            ),
+        ):
+            other_chat = await open_chat(client, auth)
+            rejected = (
+                await send(client, other_chat, auth, unsupported_request)
+            ).json()
+            assert rejected["kind"] == "error"
+            assert rejected["data"]["code"] == code
+
     draft_id = result["data"]["draftId"]
     decision = {
         "actionId": str(uuid4()),
@@ -74,11 +95,13 @@ async def test_disbursement_requires_sms_and_credits_exact_amounts(
         async with app.state.sessions() as session:
             config = demo_configuration(await session.get(Client, owner))
             assert config is not None
-            expected_credits = (
-                {row.iban: row.amount for row in config.payroll}
-                if operation == "payroll"
-                else {config.personal.iban: Decimal(amount)}
-            )
+            if operation == "tax":
+                assert config.tax is not None
+                expected_credits = {config.tax.iban: Decimal(amount)}
+            elif operation == "payroll":
+                expected_credits = {row.iban: row.amount for row in config.payroll}
+            else:
+                expected_credits = {config.personal.iban: Decimal(amount)}
             for iban in config.accounts:
                 destination = await session.get(Account, (owner, iban))
                 assert destination is not None

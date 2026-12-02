@@ -91,7 +91,7 @@ class DraftDetails(BaseModel):
     recipientBic: str
     purpose: str
     sourceDocumentId: int | None = None
-    operation: Literal["supplier", "personal", "payroll"] = "supplier"
+    operation: Literal["supplier", "personal", "payroll", "tax"] = "supplier"
     payrollRegisterId: str | None = None
     availableBalance: Decimal
     commission: None = None

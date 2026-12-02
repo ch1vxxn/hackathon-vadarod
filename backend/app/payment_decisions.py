@@ -269,6 +269,21 @@ async def _record(
                 if card.recipientAccount != config.personal.iban:
                     raise ApiError(409, "INVALID_RECIPIENT", "Личный счёт изменился.")
                 credits = {config.personal.iban: str(card.amount)}
+            elif card.operation == "tax":
+                tax = config.tax
+                if (
+                    tax is None
+                    or card.recipientAccount != tax.iban
+                    or card.recipientUnp != tax.unp
+                    or card.recipientBic != tax.bic
+                    or card.purpose != tax.purpose
+                ):
+                    raise ApiError(
+                        409,
+                        "TAX_DETAILS_CHANGED",
+                        "Бюджетные реквизиты изменились. Подготовьте новый черновик.",
+                    )
+                credits = {tax.iban: str(card.amount)}
             else:
                 register = card.payrollRegisterId or ""
                 employees = payroll_recipients(config, register)
