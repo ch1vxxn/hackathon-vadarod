@@ -13,6 +13,7 @@ from app.schemas import (
     Currency,
     DocumentFilters,
     DocumentView,
+    FixtureClient,
 )
 
 CURRENCIES = {"933": "BYN", "643": "RUB", "840": "USD", "978": "EUR"}
@@ -33,10 +34,18 @@ async def get_profile(
     session: AsyncSession, client_id: int, owner_id: int
 ) -> ClientProfile:
     client = await require_client(session, client_id, owner_id)
+    fixture = FixtureClient.model_validate(client.profile)
     profile = ClientProfile.model_validate(client.profile)
-    profile.accounts = list(
-        dict.fromkeys([*profile.accounts, *await accounts_for(session, client_id)])
+    internal = (
+        fixture.demo_disbursements.accounts if fixture.demo_disbursements else set()
     )
+    profile.accounts = [
+        iban
+        for iban in dict.fromkeys(
+            [*profile.accounts, *await accounts_for(session, client_id)]
+        )
+        if iban not in internal
+    ]
     return profile
 
 

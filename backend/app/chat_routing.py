@@ -10,6 +10,7 @@ from app.bank_gateway import BankGateway
 from app.chat_model import ChatDecision, ChatModel, ChatRole
 from app.chat_privacy import public_chat_text
 from app.conversation_schemas import Message
+from app.disbursements import disbursement_reply
 from app.forecast import forecast_reply
 from app.forecast_input import (
     ForecastContext,
@@ -276,6 +277,13 @@ async def route_chat(
         return legal
     if _OFF_TOPIC.match(command):
         return _message(trace, "assistant_text", _OUT_OF_SCOPE)
+    if not forecast_intent(text) and not _INFORMATION.match(command):
+        disbursement = await disbursement_reply(
+            session, conversation, bank, text, trace
+        )
+        if disbursement is not None:
+            return disbursement
+
     unavailable = _unsupported(command)
     if unavailable and not _INFORMATION.match(command.strip('«"')):
         return _message(
@@ -317,11 +325,15 @@ async def route_chat(
         )
         and re.search(r"\b(?:плат[её]ж|оплат)\w*", command)
     )
-    if forecast and forecast.waiting and re.fullmatch(r"до\s+[\w. -]+[.!]?", command):
-        if parse_forecast(text, now_minsk().date(), forecast).until:
-            reply = await forecast_reply(session, conversation, bank, text, trace)
-            if reply is not None:
-                return reply
+    if (
+        forecast
+        and forecast.waiting
+        and re.fullmatch(r"до\s+[\w. -]+[.!]?", command)
+        and parse_forecast(text, now_minsk().date(), forecast).until
+    ):
+        reply = await forecast_reply(session, conversation, bank, text, trace)
+        if reply is not None:
+            return reply
     executed: PaymentDecision | None = None
     decision = None
     if isinstance(model, LocalChat) or repeat_request:

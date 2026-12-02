@@ -11,6 +11,7 @@ from app.audit import event
 from app.bank_gateway import BankGateway
 from app.bank_payments import STEPS, PaymentCreated, approval_signature, step_payload
 from app.conversation_schemas import DraftDecision, Message, SendMessage
+from app.disbursements import demo_configuration, payroll_paid, payroll_purpose
 from app.errors import ApiError
 from app.models import (
     Account,
@@ -232,18 +233,56 @@ async def _record(
                 "Остатка на счёте недостаточно для этого поручения.",
             )
         client = await session.get(Client, draft.owner_id)
-        source = await session.get(Document, card.sourceDocumentId)
-        if client is None or source is None or source.client_id != draft.owner_id:
+        if client is None:
             raise ApiError(
                 409, "PAYMENT_SOURCE_UNAVAILABLE", "Подготовьте черновик заново."
             )
-        source_view = DocumentView.model_validate(source.payload)
         snapshot.update(
-            payerUnp=client.profile["unp"],
-            creatorId=source_view.customerCreatorId,
-            creatorRole=source_view.postClientCreatorId,
-            balance=f"{account.balance:.2f}",
+            payerUnp=client.profile["unp"], balance=f"{account.balance:.2f}"
         )
+        if card.operation == "supplier":
+            source = (
+                await session.get(Document, card.sourceDocumentId)
+                if card.sourceDocumentId is not None
+                else None
+            )
+            if source is None or source.client_id != draft.owner_id:
+                raise ApiError(
+                    409, "PAYMENT_SOURCE_UNAVAILABLE", "Подготовьте черновик заново."
+                )
+            source_view = DocumentView.model_validate(source.payload)
+            snapshot.update(
+                creatorId=source_view.customerCreatorId,
+                creatorRole=source_view.postClientCreatorId,
+            )
+        else:
+            config = demo_configuration(client)
+            if config is None or card.payerAccount in config.accounts:
+                raise ApiError(409, "INVALID_RECIPIENT", "Подготовьте черновик заново.")
+            credits: dict[str, JsonValue]
+            if card.operation == "personal":
+                if card.recipientAccount != config.personal.iban:
+                    raise ApiError(409, "INVALID_RECIPIENT", "Личный счёт изменился.")
+                credits = {config.personal.iban: str(card.amount)}
+            else:
+                credits = {row.iban: str(row.amount) for row in config.payroll}
+                if (
+                    card.payrollRegisterId != config.payroll_period
+                    or card.recipientAccount != config.payroll_iban
+                    or card.purpose != payroll_purpose(config)
+                    or len(credits) != len(config.payroll)
+                    or card.amount != sum(row.amount for row in config.payroll)
+                ):
+                    raise ApiError(
+                        409, "PAYROLL_CHANGED", "Зарплатная ведомость изменилась."
+                    )
+                if await payroll_paid(session, draft.owner_id, config.payroll_period):
+                    raise ApiError(
+                        409, "PAYROLL_ALREADY_PAID", "Эта ведомость уже выплачена."
+                    )
+            snapshot.update(
+                creatorId=config.signer_id, creatorRole=draft.owner_id, credits=credits
+            )
     trace = uuid4()
     row = PaymentDecision(
         id=uuid4(),
@@ -303,7 +342,9 @@ async def _record(
         amount=f"{card.amount:.2f}",
         currency=card.currency,
         assumptions=["Комиссия неизвестна."],
-        sourceIds=[f"document:{card.sourceDocumentId}"],
+        sourceIds=[f"document:{card.sourceDocumentId}"]
+        if card.sourceDocumentId is not None
+        else [],
     )
     return row
 

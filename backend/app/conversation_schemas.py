@@ -26,7 +26,9 @@ class DraftDecision(BaseModel):
     decision: Literal["confirm", "cancel"]
     channel: Literal["WEB", "IOS"]
     challengeId: UUID | None = None
-    code: str | None = Field(default=None, pattern=r"^[0-9]{6}$", exclude=True, repr=False)
+    code: str | None = Field(
+        default=None, pattern=r"^[0-9]{6}$", exclude=True, repr=False
+    )
 
 
 class SmsRequest(BaseModel):
@@ -88,7 +90,9 @@ class DraftDetails(BaseModel):
     recipientUnp: str
     recipientBic: str
     purpose: str
-    sourceDocumentId: int
+    sourceDocumentId: int | None = None
+    operation: Literal["supplier", "personal", "payroll"] = "supplier"
+    payrollRegisterId: str | None = None
     availableBalance: Decimal
     commission: None = None
     simulation: Literal[True] = True

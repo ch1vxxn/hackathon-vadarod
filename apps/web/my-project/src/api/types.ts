@@ -11,7 +11,7 @@ export interface Draft {
   commission: string | null
   recipientUnp?: string
   recipientBic?: string
-  sourceDocumentId?: number
+  sourceDocumentId?: number | null
   status?: string
   availableBalance?: string
 }

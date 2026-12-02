@@ -1,0 +1,279 @@
+import re
+from decimal import Decimal
+from typing import Literal
+from uuid import UUID, uuid4
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.bank_gateway import BankGateway, BankReadError
+from app.conversation_schemas import DraftDetails, Message
+from app.models import Client, Conversation, Document, PaymentDraft
+from app.payment_input import IBAN, parse_payment
+from app.payment_workflow import CENT, PENDING, active_draft, draft_view
+from app.schemas import DemoDisbursements, FixtureClient
+
+Operation = Literal["payroll", "personal"]
+REGISTER_ATTRIBUTE = "BUBI_PAYROLL_REGISTER"
+_PAYROLL = re.compile(
+    r"\b(?:выплат|перевед|начисл|оплат|подготов)\w*[^.!?]*\bзарплат\w*"
+)
+_PERSONAL = re.compile(
+    r"\b(?:перевес|перевед|перечисл|перевод|вывест|вывод|вывед)\w*[^.!?]*"
+    r"\b(?:себе|на\s+(?:(?:свой|свою|мой|мою)\s+)?(?:личн\w*\s+(?:сч[её]т|карт\w*)|(?:свой|свою|мой|мою)\s+(?:сч[её]т|карт\w*)))\b"
+)
+
+
+def demo_configuration(client: Client | None) -> DemoDisbursements | None:
+    return (
+        FixtureClient.model_validate(client.profile).demo_disbursements
+        if client
+        else None
+    )
+
+
+async def payroll_paid(session: AsyncSession, owner: int, period: str) -> bool:
+    return (
+        await session.scalar(
+            select(Document.id)
+            .where(
+                Document.client_id == owner,
+                Document.status_id == 17041,
+                Document.payload["attributes"].contains(
+                    [{"enumName": REGISTER_ATTRIBUTE, "value": period}]
+                ),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def payroll_purpose(config: DemoDisbursements) -> str:
+    lines = [f"Зарплата за {config.payroll_period} (тестовая ведомость)."]
+    lines.extend(
+        f"{row.name}: {row.amount:.2f} BYN, {row.iban}." for row in config.payroll
+    )
+    return " ".join(lines)
+
+
+async def disbursement_reply(
+    session: AsyncSession,
+    conversation: Conversation,
+    bank: BankGateway,
+    text: str,
+    trace: UUID,
+) -> Message | None:
+    command = text.casefold().strip()
+    if re.match(r"^(?:не\b|как\b|почему\b)", command):
+        return None
+    explicit: Operation | None = None
+    if _PAYROLL.search(command):
+        explicit = "payroll"
+    elif _PERSONAL.search(command):
+        explicit = "personal"
+
+    previous = conversation.payment_context or {}
+    pending = previous.get("disbursement")
+    request = parse_payment(text)
+    selected = request.account_position is not None
+    if (
+        explicit is None
+        and pending not in {"payroll", "personal"}
+        and request.intent != "edit"
+    ):
+        return None
+    active = await active_draft(session, conversation)
+    card = draft_view(active) if active else None
+    edit = bool(
+        card
+        and card.operation != "supplier"
+        and request.intent == "edit"
+        and not explicit
+    )
+    operation = explicit or (card.operation if card and edit else pending)
+    if operation not in {"payroll", "personal"}:
+        return None
+    if not (
+        explicit
+        or edit
+        or (
+            pending
+            and not request.intent
+            and (request.amount is not None or selected or request.iban)
+        )
+    ):
+        if request.intent in {"draft", "search", "search_then_draft"}:
+            conversation.payment_context = None
+        return None
+
+    def reply(
+        message: str, *, missing: list[str] | None = None, code: str | None = None
+    ) -> Message:
+        return Message(
+            messageId=uuid4(),
+            traceId=trace,
+            role="assistant",
+            kind="error" if code else "clarification",
+            text=message,
+            data={"code": code} if code else {"missing": missing or []},
+        )
+
+    client = await session.get(Client, conversation.owner_id)
+    config = demo_configuration(client)
+    if client is None or config is None:
+        return reply(
+            "Для этого клиента демосценарий пока недоступен.",
+            code="UNSUPPORTED_OPERATION",
+        )
+    if request.currency not in {None, "BYN"}:
+        return reply("Для этой операции укажите сумму в BYN.", missing=["amount"])
+    retained = previous if pending == operation and not edit else {}
+    saved_amount = retained.get("amount")
+    amount = request.amount
+    if amount is None and isinstance(saved_amount, str):
+        amount = Decimal(saved_amount)
+    payer = retained.get("payer")
+    if edit and card:
+        payer = card.payerAccount
+        if request.amount_delta is not None:
+            amount = card.amount + request.amount_delta
+        elif amount is None:
+            amount = card.amount
+
+    # IBANs from the message only select a business account or verify the
+    # configured personal account. They never define a new beneficiary.
+    supplied = set(re.findall(rf"\b{IBAN}\b", text.upper()))
+    if operation == "personal":
+        supplied.discard(config.personal.iban)
+    if len(supplied) > 1:
+        return reply("Укажите один расчётный счёт списания.", missing=["payerAccount"])
+    try:
+        accounts = (await bank.profile()).accounts
+        if supplied:
+            payer = next(iter(supplied))
+        if selected:
+            position = request.account_position
+            assert position is not None
+            payer = accounts[position] if position < len(accounts) else None
+        elif not supplied and payer is None and len(accounts) == 1:
+            payer = accounts[0]
+        if supplied and not supplied.issubset(accounts):
+            return reply(
+                "Укажите свой расчётный счёт. Получатель берётся из настроек демо-клиента.",
+                missing=["payerAccount"],
+            )
+        if (
+            operation == "personal"
+            and re.search(r"\bна\s+BY[0-9]{2}", text, re.IGNORECASE)
+            and config.personal.iban not in text.upper()
+        ):
+            return reply(
+                "Этот IBAN не совпадает с личным счётом ИП.", code="INVALID_RECIPIENT"
+            )
+
+        if operation == "payroll":
+            if request.invalid_period or (
+                request.date_from
+                and request.date_from.strftime("%Y-%m") != config.payroll_period
+            ):
+                return reply(
+                    f"В демо доступна ведомость только за {config.payroll_period}.",
+                    code="PAYROLL_PERIOD_UNAVAILABLE",
+                )
+            expected = sum((row.amount for row in config.payroll), Decimal(0))
+            if amount is not None and amount != expected:
+                return reply(
+                    f"В тестовой ведомости за {config.payroll_period} сумма {expected:.2f} BYN. Изменение ведомости в чате недоступно.",
+                    code="PAYROLL_AMOUNT_MISMATCH",
+                )
+            if await payroll_paid(
+                session, conversation.owner_id, config.payroll_period
+            ):
+                return reply(
+                    "Эта зарплатная ведомость уже выплачена.",
+                    code="PAYROLL_ALREADY_PAID",
+                )
+            amount = expected
+
+        conversation.payment_context = {
+            "disbursement": operation,
+            "intent": "draft",
+            "payer": payer,
+            "amount": str(amount) if amount is not None else None,
+        }
+        if amount is None or not CENT <= amount < Decimal(10**13):
+            return reply(
+                "Укажите положительную сумму перевода в BYN.", missing=["amount"]
+            )
+        if not isinstance(payer, str) or payer not in accounts:
+            message = reply(
+                "С какого расчётного счёта списать деньги? Например, «с первого счёта».",
+                missing=["payerAccount"],
+            )
+            message.data["accounts"] = list(accounts)
+            return message
+        balance = await bank.balance(payer)
+    except BankReadError:
+        return reply(
+            "Не удалось получить счёт или остаток. Повторите запрос.",
+            code="BANK_READ_FAILED",
+        )
+
+    if balance.currency.alphaCode != "BYN" or amount > balance.balance:
+        return reply(
+            "Выберите счёт в BYN с достаточным остатком.", missing=["payerAccount"]
+        )
+
+    payroll = operation == "payroll"
+    details = DraftDetails(
+        amount=amount.quantize(CENT),
+        currency="BYN",
+        payerAccount=payer,
+        recipientName="Зарплатная ведомость" if payroll else config.personal.name,
+        recipientAccount=config.payroll_iban if payroll else config.personal.iban,
+        recipientUnp=str(client.profile["unp"]),
+        recipientBic=str(client.profile["branch"]["bic"]),
+        purpose=payroll_purpose(config)
+        if payroll
+        else "Перевод ИП на подтверждённый личный счёт",
+        availableBalance=balance.balance,
+        operation=operation,
+        payrollRegisterId=config.payroll_period if payroll else None,
+    )
+    payload = details.model_dump(mode="json")
+    if edit and active is not None:
+        draft = active
+        if any(
+            draft.details.get(key) != value
+            for key, value in payload.items()
+            if key != "availableBalance"
+        ):
+            draft.version += 1
+        draft.details = payload
+    else:
+        if active is not None:
+            active.status = "superseded"
+        draft = PaymentDraft(
+            id=uuid4(),
+            conversation_id=conversation.id,
+            owner_id=conversation.owner_id,
+            version=1,
+            status=PENDING,
+            details=payload,
+        )
+        session.add(draft)
+    conversation.payment_context = None
+    return Message(
+        messageId=uuid4(),
+        traceId=trace,
+        role="assistant",
+        kind="draft",
+        text=(
+            f"Ведомость за {config.payroll_period}, сотрудников: {len(config.payroll)}. К выплате {amount:.2f} BYN."
+            if payroll
+            else f"Подготовил перевод {amount:.2f} BYN на личный счёт ИП."
+        ),
+        data=draft_view(draft).model_dump(mode="json"),
+        actions=["confirm", "cancel"],
+    )

@@ -47,7 +47,7 @@ async def test_greeting_keeps_bank_followup_and_explicitly_declines_unsupported_
     assert greeted["kind"] == "assistant_text"
     assert greeted["text"].startswith("Привет!")
     assert greeted["actions"] == []
-    unsupported = (await send(client, url, auth, "Выплати зарплату сотрудникам")).json()
+    unsupported = (await send(client, url, auth, "Уплати налоги")).json()
     assert unsupported["kind"] == "error"
     assert unsupported["data"]["code"] == "UNSUPPORTED_OPERATION"
     found = (await send(client, url, auth, "Альфе")).json()

@@ -188,7 +188,7 @@ async def test_reset_restores_fixture_and_seed_preserves_state(
                 LOW_BALANCE_CLIENT,
             ]
             for model, expected in (
-                (Account, 21),
+                (Account, 24),
                 (Counterparty, 24),
                 (ClientCounterparty, 22),
                 (Document, 48),
@@ -197,7 +197,7 @@ async def test_reset_restores_fixture_and_seed_preserves_state(
                     await session.scalar(select(func.count()).select_from(model))
                     == expected
                 )
-            assert await session.scalar(select(func.count(Account.balance))) == 20
+            assert await session.scalar(select(func.count(Account.balance))) == 23
             await session.execute(
                 update(Account)
                 .where(Account.client_id == DEMO, Account.iban == SHARED_ACCOUNT)
