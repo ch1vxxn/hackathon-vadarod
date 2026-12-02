@@ -1,13 +1,9 @@
-import sys
 from collections.abc import Callable
-from types import ModuleType, SimpleNamespace
-from typing import Self
 from uuid import uuid4
 
 import httpx
 import pytest
 
-from app.gemini_check import DemoExtraction, check_gemini
 from app.main import app
 
 BASE = "/bubi/v1/conversations"
@@ -153,40 +149,3 @@ async def test_failed_bank_read_is_saved_as_chat_error(
         failed = await send(client, chat, auth, "Найди последнюю оплату Альфе")
     assert failed.json()["kind"] == "error"
     assert failed.json()["data"] == {"code": "BANK_READ_FAILED", "step": "documents"}
-
-
-async def test_gemini_uses_only_the_fixed_demo_example(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def generate_content(**request: object) -> SimpleNamespace:
-        assert "Орбита" in str(request["contents"])
-        assert request["model"] == "test-model"
-        config = request["config"]
-        assert isinstance(config, SimpleNamespace)
-        assert config.response_schema is DemoExtraction
-        return SimpleNamespace(
-            text='{"intent":"draft","amount":"125.30","currency":"BYN","recipient":"Орбита","period":null}'
-        )
-
-    class AsyncGemini:
-        models = SimpleNamespace(generate_content=generate_content)
-
-        async def __aenter__(self) -> Self:
-            return self
-
-        async def __aexit__(self, *exceptions: object) -> None:
-            pass
-
-    google = ModuleType("google")
-    genai = ModuleType("google.genai")
-    genai.__dict__.update(
-        Client=lambda **options: SimpleNamespace(aio=AsyncGemini()),
-        types=SimpleNamespace(GenerateContentConfig=SimpleNamespace),
-    )
-    google.__dict__["genai"] = genai
-    monkeypatch.setitem(sys.modules, "google", google)
-    monkeypatch.setitem(sys.modules, "google.genai", genai)
-
-    result = await check_gemini("test-key", "test-model")
-    assert result.amount == "125.30"
-    assert result.recipient == "Орбита"

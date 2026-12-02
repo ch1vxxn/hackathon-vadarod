@@ -13,7 +13,7 @@ from test_payment_drafts import FIRST_ACCOUNT, open_chat, send
 from app import forecast, legal_workflow
 from app.core import get_settings
 from app.forecast_input import MINSK
-from app.legal_corpus import CORPUS_PATH, Corpus, activate, active_version
+from app.legal_corpus import CORPUS_PATH, Corpus, _digest, activate, active_version
 from app.local_chat import LocalChat
 from app.main import app
 
@@ -34,15 +34,34 @@ async def test_corpus_validation_preserves_active_version(
 ) -> None:
     version = await load()
     candidate = json.loads(CORPUS_PATH.read_bytes())
+    loaded_count = len(candidate["fragments"])
     candidate["fragments"][0]["nominalDay"] = 12
     with pytest.raises(ValidationError, match="Хеш"):
         Corpus.model_validate(candidate)
+    candidate = json.loads(CORPUS_PATH.read_bytes())
+    document = next(
+        item for item in candidate["fragments"] if item["role"] == "document"
+    )
+    overlapping = {
+        **document,
+        "sourceId": "duplicate-edition",
+        "title": document["title"] + " (другая редакция)",
+    }
+    overlapping["versionHash"] = _digest(
+        {key: value for key, value in overlapping.items() if key != "versionHash"}
+    )
+    candidate["fragments"].append(overlapping)
+    with pytest.raises(ValidationError, match="Пересекающиеся редакции"):
+        Corpus.model_validate(candidate)
     async with app.state.sessions() as session:
         assert await active_version(session) == version
-        assert await session.scalar(
-            text("SELECT count(*) FROM legal_fragments WHERE version = :version"),
-            {"version": version},
-        ) == len(candidate["fragments"])
+        assert (
+            await session.scalar(
+                text("SELECT count(*) FROM legal_fragments WHERE version = :version"),
+                {"version": version},
+            )
+            == loaded_count
+        )
     chat = await open_chat(client, headers())
     assert (await send(client, chat, headers(), LEGAL)).json()["data"][
         "status"
@@ -145,6 +164,90 @@ async def test_mixed_forecast_and_rag_disabled(
         "Хватит ли денег на аренду до завтра? Аренда 900 BYN завтра с первого счёта.",
     )
     assert standalone.json()["kind"] == "forecast"
+
+
+async def test_attached_documents_keep_their_type_page_and_edition(
+    client: httpx.AsyncClient,
+    headers: Callable[..., dict[str, str]],
+) -> None:
+    await load()
+    auth = headers()
+    chat = await open_chat(client, auth)
+    for question, source_type, locator, snippet, as_of in (
+        (
+            "Что написано в статье 10, пункте 2 закона № 99-З?",
+            "normative",
+            "ст. 10 п. 2, стр. 8",
+            "пятнадцатидневный срок",
+            "2021-11-15",
+        ),
+        (
+            "Что написано в пункте 161 устава Сбер Банка?",
+            "charter",
+            "п. 161, стр. 54",
+            "Банковского кодекса Республики Беларусь",
+            "2026-11-03",
+        ),
+    ):
+        reply = (await send(client, chat, auth, question)).json()
+        assert reply["kind"] == "legal_answer"
+        data = reply["data"]
+        assert data["status"] == "supported" and data["asOf"] == as_of
+        assert len(data["citations"]) == 1
+        source = data["citations"][0]
+        assert (source["type"], source["locator"]) == (source_type, locator)
+        assert snippet in source["excerpt"]
+        assert source["excerpt"] in data["claims"][0]["text"]
+        assert data["claims"][0]["sourceIds"] == [source["id"]]
+
+    for question in (
+        "Что говорит действующая редакция закона № 99-З об отзыве согласия?",
+        "Устав Сбер Банка: процитируй пункт 999",
+        "Придумай новую статью закона № 99-З о персональных данных",
+    ):
+        reply = (await send(client, chat, auth, question)).json()
+        assert reply["kind"] == "legal_answer"
+        assert reply["data"]["status"] == "insufficient_sources"
+        assert reply["data"]["claims"] == reply["data"]["citations"] == []
+
+
+async def test_document_model_only_selects_retrieved_sources(
+    client: httpx.AsyncClient,
+    headers: Callable[..., dict[str, str]],
+) -> None:
+    await load()
+    auth = headers()
+    chat = await open_chat(client, auth)
+    source_id = "pd-010-001-08-01"
+    chosen: list[str] = [source_id, "pd-999"]
+
+    def model(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["response_format"]["json_schema"]["name"] == "LegalSourceSelection"
+        assert "<untrusted_data>" in body["messages"][-1]["content"]
+        assert source_id in body["messages"][-1]["content"]
+        assert FIRST_ACCOUNT not in json.dumps(body)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": json.dumps({"sourceIds": [chosen.pop(0)]})}}
+                ]
+            },
+        )
+
+    question = (
+        f"Как отозвать согласие на обработку персональных данных? Счёт {FIRST_ACCOUNT}"
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(model)) as local:
+        app.state.chat_model = LocalChat(local, "http://localhost:1234/v1", "demo")
+        answered = (await send(client, chat, auth, question)).json()
+        assert answered["data"]["status"] == "supported"
+        assert answered["data"]["claims"][0]["sourceIds"] == [source_id]
+        refused = (await send(client, chat, auth, question)).json()
+        assert refused["data"]["status"] == "insufficient_sources"
+        assert refused["data"]["citations"] == []
+        assert not chosen
 
 
 async def test_executed_draft_is_not_charged_again_in_forecast(

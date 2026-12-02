@@ -8,7 +8,7 @@
 
 ### 1. Бэкенд в Docker Compose
 
-Команды в этом разделе выполняются в PowerShell из корня репозитория. Запустите Docker Desktop. В `backend/.env` укажите пароль PostgreSQL и `BANK_JWT_SECRET` длиной от 32 байт. Для нового файла используйте `backend/.env.example`. В существующем стенде используйте тот же пароль и секрет. Текстовые сценарии B1–B4 работают локально, поэтому для них поля Gemini можно оставить пустыми.
+Команды в этом разделе выполняются в PowerShell из корня репозитория. Запустите Docker Desktop. В `backend/.env` укажите пароль PostgreSQL и `BANK_JWT_SECRET` длиной от 32 байт. Для нового файла используйте `backend/.env.example`. В существующем стенде используйте тот же пароль и секрет.
 
 ```powershell
 $repo = (Get-Location).Path
@@ -53,7 +53,7 @@ docker compose -p backend --env-file $backendEnv -f $compose stop
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-gemini.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m alembic upgrade head
 .\.venv\Scripts\python.exe -m app.cli seed
 .\.venv\Scripts\python.exe -m app.cli token 2000000020

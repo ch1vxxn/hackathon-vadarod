@@ -13,12 +13,14 @@ from app.forecast import forecast_from_inputs
 from app.forecast_input import ForecastContext, merge_entry, now_minsk, parse_forecast
 from app.legal_answers import (
     LegalQuery,
+    _answer,
     answer_legal,
     is_legal_question,
     parse_legal,
     period_followup,
     without_period,
 )
+from app.legal_documents import asks_about_other_law, document_reply
 from app.local_chat import LocalChat
 from app.models import Conversation
 
@@ -52,6 +54,10 @@ async def legal_reply(
     trace: UUID,
 ) -> Message | None:
     command = text.casefold().strip()
+    today = now_minsk().date()
+    document = await document_reply(session, model, command, trace, today)
+    if document is not None:
+        return document
     context = (
         LegalContext.model_validate(conversation.legal_context)
         if conversation.legal_context
@@ -75,6 +81,13 @@ async def legal_reply(
         )
     )
     if not continuation and not bare_mixed and not requesting_legal:
+        if asks_about_other_law(command):
+            return _answer(
+                trace,
+                "insufficient_sources",
+                today,
+                "В правовом корпусе нет проверенных источников по этому вопросу.",
+            )
         return None
     if not continuation or context is None:
         context = LegalContext(
@@ -85,7 +98,6 @@ async def legal_reply(
     if bare_mixed:
         context.mixed = True
 
-    today = now_minsk().date()
     reply, due, fragments = await answer_legal(session, context.query, trace, today)
     if isinstance(model, LocalChat):
         query = context.query
