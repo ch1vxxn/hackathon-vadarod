@@ -82,6 +82,17 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
         return json({ ...explanation, traceId: trace })
       }
       if (path.startsWith('/bubi/v1/drafts/')) {
+        const processing = state.messages.findLast(
+          (m) => m.kind === 'payment_status' && m.data.status === 'processing',
+        )
+        if (processing && !state.activeDraft) {
+          assert.equal(path, '/bubi/v1/drafts/' + processing.data.draftId + '/decision')
+          assert.deepEqual(req.postDataJSON(), decisions.at(-1))
+          decisions.push(req.postDataJSON())
+          processing.data.status = 'executed'
+          processing.actions = ['explain']
+          return json(processing)
+        }
         assert.equal(path, '/bubi/v1/drafts/' + state.activeDraft.draftId + '/decision')
         assert.equal(req.method(), 'POST')
         const body = req.postDataJSON()
@@ -105,6 +116,18 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
             status: body.decision === 'confirm' ? 'accepted' : 'cancelled',
           },
           actions: ['explain'],
+        }
+        if (failure === 'processingLost') {
+          reply.data = {
+            ...reply.data,
+            version: body.version,
+            documentId: null,
+            status: 'processing',
+          }
+          reply.actions = ['retry']
+          state.activeDraft = null
+          state.messages.push(reply)
+          return route.abort()
         }
         state.activeDraft = null
         state.messages.push(reply)
@@ -501,6 +524,25 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await page.reload()
     await page.getByRole('heading', { name: 'Исполнен', exact: true }).waitFor()
     assert.equal(await page.getByRole('heading', { name: 'Принят банком', exact: true }).count(), 2)
+    const extra = { ...original, draftId: randomUUID() }
+    nextReply = { kind: 'draft', data: extra, actions: ['confirm'], text: 'Карточка для сверки.' }
+    await input.fill('Подготовь новый платёж')
+    await submit()
+    failDecision = 'processingLost'
+    await confirm.click()
+    await alert.getByText(/Нет связи/).waitFor()
+    await page.reload()
+    const messageCount = attempts.length
+    const decisionCount = decisions.length
+    await page.getByRole('button', { name: 'Повторить запрос' }).last().click()
+    await page.waitForFunction(() => !document.querySelector('.actions button:disabled'))
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('h3')].filter((el) => el.textContent === 'Исполнен')
+          .length === 2,
+    )
+    assert.equal(attempts.length, messageCount)
+    assert.equal(decisions.length, decisionCount + 1)
     console.log(
       'PASS · B2–B4, TL1 decision conflicts and recovery, trace explanations, legal citations and voice provenance',
     )

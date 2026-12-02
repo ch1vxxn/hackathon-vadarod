@@ -29,10 +29,11 @@ def headers() -> Callable[..., dict[str, str]]:
 async def client() -> AsyncIterator[AsyncClient]:
     if not get_settings().postgres_db.endswith("_test"):
         pytest.fail("Set POSTGRES_DB to a dedicated migrated database ending in _test.")
-    await load_fixture("reset", read_fixture())
+    await load_fixture("reset", read_fixture(), full=True)
     async with (
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as http,
     ):
         app.state.bank_http = http
+        app.state.chat_model = None
         yield http

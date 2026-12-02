@@ -78,6 +78,7 @@ class Conversation(Base):
     owner_id: Mapped[int] = mapped_column(BigInteger)
     payment_context: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     forecast_context: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    legal_context: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
 class ConversationTurn(Base):
@@ -113,3 +114,66 @@ class PaymentDraft(Base):
     version: Mapped[int]
     status: Mapped[str]
     details: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class PaymentDecision(Base):
+    __tablename__ = "payment_decisions"
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "origin", "action_id"),
+        UniqueConstraint("draft_id", "version"),
+        Index("ix_payment_decisions_history", "conversation_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    conversation_id: Mapped[UUID] = mapped_column(
+        ForeignKey(Conversation.id, ondelete="CASCADE")
+    )
+    draft_id: Mapped[UUID] = mapped_column(
+        ForeignKey(PaymentDraft.id, ondelete="CASCADE")
+    )
+    version: Mapped[int]
+    owner_id: Mapped[int] = mapped_column(BigInteger)
+    action_id: Mapped[UUID]
+    origin: Mapped[str]
+    decision: Mapped[str]
+    channel: Mapped[str]
+    trace_id: Mapped[UUID] = mapped_column(unique=True)
+    message_id: Mapped[UUID]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    request_body: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    user_message: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    keys: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    document_id: Mapped[int | None] = mapped_column(BigInteger)
+    stage: Mapped[int]
+    response: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    complete: Mapped[bool]
+
+
+class BankWriteReceipt(Base):
+    __tablename__ = "bank_write_receipts"
+
+    key: Mapped[UUID] = mapped_column(primary_key=True)
+    decision_id: Mapped[UUID] = mapped_column(
+        ForeignKey(PaymentDecision.id, ondelete="CASCADE")
+    )
+    step: Mapped[str]
+    document_id: Mapped[int] = mapped_column(BigInteger)
+    response: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class TraceEvent(Base):
+    __tablename__ = "trace_events"
+    __table_args__ = (Index("ix_trace_events_trace", "trace_id", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    trace_id: Mapped[UUID]
+    conversation_id: Mapped[UUID] = mapped_column(
+        ForeignKey(Conversation.id, ondelete="CASCADE")
+    )
+    owner_id: Mapped[int] = mapped_column(BigInteger)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    request_id: Mapped[UUID]
+    step: Mapped[str]
+    outcome: Mapped[str]
+    facts: Mapped[dict[str, Any]] = mapped_column(JSONB)

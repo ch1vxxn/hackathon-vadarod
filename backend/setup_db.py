@@ -1,8 +1,8 @@
 import asyncio
-import asyncpg
+import asyncpg  # type: ignore[import-untyped]
 
 
-async def go():
+async def go() -> None:
     conn = await asyncpg.connect(
         user="bubi", host="127.0.0.1", port=5432, database="template1"
     )

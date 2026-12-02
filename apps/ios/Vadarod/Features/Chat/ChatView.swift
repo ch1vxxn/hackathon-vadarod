@@ -1,0 +1,168 @@
+import SwiftUI
+
+struct ChatView: View {
+    @Bindable var model: ChatViewModel
+    let openChat: (() -> Void)?
+    let openSettings: () -> Void
+    let openDraft: (String) -> Void
+    @FocusState private var composing: Bool
+    @State private var viewport: CGSize = .zero
+    @Environment(\.theme) var theme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if openChat != nil { chatHeader }
+            FeedbackView(model: model, openSettings: openSettings)
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if openChat != nil || model.conversation?.messages.isEmpty != false {
+                            WelcomeMini(select: { model.input = $0; startComposing() })
+                                .padding(.top, 16)
+                        }
+                        ForEach(openChat == nil ? (model.conversation?.messages ?? []) : []) { message in
+                            MessageBubble(message: message, model: model, openDraft: openDraft)
+                                .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
+                        }
+                        if openChat == nil, let draft = model.conversation?.activeDraft {
+                            Button { composing = false; openDraft(draft.draftId) } label: {
+                                Label("Открыть черновик · " + draft.amount + " " + draft.currency, systemImage: "doc.text")
+                                    .frame(maxWidth: .infinity).padding(.vertical, 8)
+                                    .foregroundStyle(theme.text)
+                            }
+                            .buttonStyle(.plain).glass().accessibilityIdentifier("openDraft")
+                        }
+                        Color.clear.frame(height: 1).id("end")
+                    }
+                    .frame(minHeight: max(0, viewport.height - 16), alignment: openChat == nil ? .top : .center)
+                    .padding(.horizontal, 20).padding(.vertical, 8)
+                    .background { Color.clear.contentShape(Rectangle()).onTapGesture { composing = false } }
+                }
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: model.conversation?.messages.last?.id) { _, last in
+                    if last != nil {
+                        withAnimation(.spring(response: 0.4)) { reader.scrollTo("end", anchor: .bottom) }
+                    }
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { chatComposer }
+        .background(theme.bg.ignoresSafeArea())
+        .toolbarVisibility(openChat == nil ? .visible : .hidden, for: .navigationBar)
+        .navigationTitle("Диалог BUBI").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if openChat == nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Настройки", systemImage: "gearshape", action: openSettings)
+                        .foregroundStyle(theme.accent)
+                }
+            }
+        }
+        .task { if openChat == nil { composing = true } }
+        .animation(.spring(response: 0.4), value: model.conversation?.messages.count)
+    }
+
+    // MARK: - Header
+    private var chatHeader: some View {
+        HStack {
+            Button(action: openSettings) {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                    .frame(width: 40, height: 40)
+                    .glass(radius: 12)
+            }
+            .accessibilityLabel("Настройки")
+
+            Spacer()
+            VStack(spacing: 2) {
+                Text("BUBI").font(.system(size: 22, weight: .bold, design: .rounded)).foregroundStyle(theme.text)
+                HStack(spacing: 4) {
+                    Text(model.simulation ? "Симуляция" : "Vadarod").font(.system(size: 12, weight: .medium))
+                    Circle().fill(theme.accent).frame(width: 5, height: 5)
+                }.foregroundStyle(theme.accent)
+            }
+            Spacer()
+
+            Button(action: startComposing) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                    .frame(width: 40, height: 40)
+                    .glass(radius: 12)
+            }
+            .accessibilityLabel("Новый диалог")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 20).padding(.vertical, 8)
+    }
+
+    private func startComposing() {
+        if let openChat { openChat() } else { composing = true }
+    }
+
+    // MARK: - Composer
+    private var chatComposer: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "paperclip").font(.system(size: 18, weight: .medium))
+                .foregroundStyle(theme.accent.opacity(0.7))
+            if let openChat {
+                Button(action: openChat) {
+                    Text(model.input.isEmpty ? "Что нужно сделать?" : model.input)
+                        .lineLimit(1).foregroundStyle(theme.textTertiary)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityIdentifier("openComposer")
+            } else {
+                TextField("Что нужно сделать?", text: $model.input, axis: .vertical)
+                    .focused($composing).lineLimit(1...4)
+                    .foregroundStyle(theme.text).tint(theme.accent)
+            }
+            Button("Отправить", systemImage: "arrow.up") {
+                if let openChat { openChat() }
+                else if model.state == .setup { openSettings() }
+                else { composing = false; model.send() }
+            }.labelStyle(.iconOnly).font(.headline).frame(width: 44, height: 44)
+                .foregroundStyle(theme.textInverse)
+                .background(Circle().fill(theme.accent))
+                .disabled(model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!model.ready && model.state != .setup))
+        }
+        .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
+        .glass()
+        .padding(.horizontal, 20).padding(.vertical, 8)
+    }
+}
+
+// MARK: - Welcome Mini (for inside chat when empty)
+struct WelcomeMini: View {
+    let select: (String) -> Void
+    @Environment(\.theme) var theme
+    private let prompts = [("list.bullet.rectangle", "Оплатить счёт"), ("building.columns", "Уплатить налоги"),
+                           ("person.2", "Выплатить зарплату"), ("arrow.left.arrow.right", "Перевести себе")]
+
+    var body: some View {
+        VStack(spacing: 14) {
+            OrbView(diameter: 100)
+            Text("Чем помочь вашему бизнесу?")
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .foregroundStyle(theme.text)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                ForEach(prompts, id: \.1) { icon, title in
+                    Button { select(title) } label: {
+                        HStack {
+                            Image(systemName: icon).font(.system(size: 14))
+                            Text(title).font(.system(size: 12, weight: .semibold))
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity)
+                        .glass(radius: 14)
+                        .foregroundStyle(theme.accent)
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(20).frame(maxWidth: .infinity)
+    }
+}

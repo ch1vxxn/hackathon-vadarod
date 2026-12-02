@@ -12,8 +12,10 @@ export interface Draft {
   recipientUnp?: string
   recipientBic?: string
   sourceDocumentId?: number
+  status?: string
   availableBalance?: string
 }
+export type DraftRef = Pick<Draft, 'draftId' | 'version'>
 export interface SearchItem {
   documentId: number
   date: string
@@ -68,10 +70,11 @@ interface Payloads {
     unknownExpenses?: string[]
     incomeScenario?: IncomeScenario | null
   }
-  payment_status: { draftId: string; documentId?: number; status: string }
+  payment_status: { draftId: string; documentId?: number | null; version?: number; status: string }
   explanation: { steps: string[]; sources: string[]; assumptions: string[] }
   error: { code: string; currentDraft?: Draft }
   legal_answer: {
+    forecast?: Payloads['forecast']
     status: string
     asOf: string
     claims: { text: string; sourceIds: string[] }[]
@@ -119,6 +122,7 @@ export interface Adapter {
     clientMessageId: string,
     text: string,
     inputMode: InputMode,
+    draftRef?: DraftRef,
     stream?: GenerationStream,
   ): Promise<Message>
   decide(

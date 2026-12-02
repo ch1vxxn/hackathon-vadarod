@@ -28,20 +28,38 @@ class BankGateway:
         step: str,
         params: dict[str, str | int] | None = None,
     ) -> T:
+        call = uuid4()
         try:
             response = await self.http.get(
                 path,
                 params=params,
                 headers={
                     "Authorization": self.authorization,
-                    "X-Request-ID": str(uuid4()),
+                    "X-Request-ID": str(call),
                 },
             )
             response.raise_for_status()
-            return shape.validate_json(response.content)
+            value = shape.validate_json(response.content)
+            emit(
+                f"bank.{step}",
+                "ok",
+                call_id=call,
+                httpStatus=response.status_code,
+                resultCount=len(value) if isinstance(value, list) else 1,
+            )
+            return value
         except httpx.HTTPStatusError as exc:
+            emit(
+                f"bank.{step}",
+                "error",
+                call_id=call,
+                httpStatus=exc.response.status_code,
+            )
             raise BankReadError(step, exc.response.status_code) from exc
         except (httpx.RequestError, ValidationError) as exc:
+            emit(
+                f"bank.{step}", "error", call_id=call, code="BANK_RESPONSE_UNAVAILABLE"
+            )
             raise BankReadError(step) from exc
 
     async def profile(self) -> ClientProfile:
@@ -80,3 +98,6 @@ class BankGateway:
         return await self._read(
             f"/api/v1/accounts/{iban}/balance", TypeAdapter(BalanceView), "balance"
         )
+
+
+from app.audit import emit

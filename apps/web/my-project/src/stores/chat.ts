@@ -6,11 +6,18 @@ import {
   uid,
   type Conversation,
   type Draft,
+  type DraftRef,
   type InputMode,
   type Message,
 } from '../api/types'
 type Entry = { id: string; title: string }
-type Attempt = { id: string; text: string; inputMode?: InputMode; sentAt?: string }
+type Attempt = {
+  id: string
+  text: string
+  draftRef?: DraftRef
+  inputMode?: InputMode
+  sentAt?: string
+}
 type Composer = { text: string; mode: InputMode }
 type Decision = { id: string; decision: 'confirm' | 'cancel' }
 type GenerationPhase = 'idle' | 'thinking' | 'streaming' | 'stopping' | 'completed' | 'error'
@@ -100,7 +107,12 @@ export const useChat = defineStore('chat', () => {
   const staleVersions = ref(cached<Record<string, number>>('staleVersions', {}))
   const activeDraftMessage = computed(() => {
     const active = conversation.value?.activeDraft
-    if (!active || active.version <= (staleVersions.value[active.draftId] ?? 0)) return
+    if (
+      !active ||
+      (active.status && active.status !== 'pending_confirmation') ||
+      active.version <= (staleVersions.value[active.draftId] ?? 0)
+    )
+      return
     const latest = messages.value.findLast(
       (m): m is Message<'draft'> => m.kind === 'draft' && m.data.draftId === active.draftId,
     )
@@ -237,10 +249,24 @@ export const useChat = defineStore('chat', () => {
           mode === 'voice' || (previous?.text === text && previous.inputMode === 'voice')
             ? 'voice'
             : 'text'
+        const card = activeDraftMessage.value
+        const command = text
+          .toLowerCase()
+          .replace(/[.!]+$/, '')
+          .trim()
+        const isConfirm = ['да', 'да, подтверждаю', 'подтверждаю'].includes(command)
+        const isCancel = ['нет', 'нет, отменяю'].includes(command)
+        const draftRef =
+          inputMode === 'text' &&
+          card &&
+          ((isConfirm && card.actions.includes('confirm')) ||
+            (isCancel && card.actions.includes('cancel')))
+            ? { draftId: card.data.draftId, version: card.data.version }
+            : undefined
         const attempt =
           previous?.text === text && (previous.inputMode ?? 'text') === inputMode
             ? previous
-            : { text, id: uid(), inputMode, sentAt: new Date().toISOString() }
+            : { text, id: uid(), inputMode, draftRef, sentAt: new Date().toISOString() }
         localStorage.setItem(scope + key, JSON.stringify(attempt))
         const controller = new AbortController()
         streamController = controller
@@ -248,7 +274,7 @@ export const useChat = defineStore('chat', () => {
         const anchor = previousTurn ? previousTurn.anchor : transcript.value.at(-1)?.id
         let reply: Message
         try {
-          reply = await api.send(id, attempt.id, text, inputMode, {
+          reply = await api.send(id, attempt.id, text, inputMode, attempt.draftRef, {
             signal: controller.signal,
             start(traceId) {
               streamingTurn.value = {
@@ -284,8 +310,10 @@ export const useChat = defineStore('chat', () => {
               return
             }
           }
-          if (error instanceof ApiError && error.status === 409)
+          if (error instanceof ApiError && error.status === 409) {
             localStorage.removeItem(scope + key)
+            if (attempt.draftRef) await reload()
+          }
           if (existing && attemptNumber === 0 && isUnavailable(error)) {
             forgetUnavailable(existing)
             continue
@@ -311,7 +339,9 @@ export const useChat = defineStore('chat', () => {
             message.role === 'user' &&
             (message.traceId === reply.traceId || message.messageId === attempt.id),
         )
-        if (userMessage && attempt.sentAt) rememberTime(userMessage, attempt.sentAt)
+        if (userMessage && attempt.sentAt) {
+          rememberTime(userMessage, attempt.sentAt)
+        }
         if (userMessage) {
           voiceMessages.value[userMessage.messageId] = inputMode === 'voice'
           localStorage.setItem(scope + 'voiceMessages', JSON.stringify(voiceMessages.value))
@@ -341,7 +371,7 @@ export const useChat = defineStore('chat', () => {
       if (pending) {
         await reload()
         if (!isCurrent()) {
-          clear()
+          if (!hasProcessingStatus(draft.draftId, draft.version)) clear()
           if (hasFinalDraftStatus(draft.draftId)) return
           throw new ApiError(409, 'Черновик изменился. Проверьте актуальные данные.')
         }
@@ -355,6 +385,10 @@ export const useChat = defineStore('chat', () => {
       try {
         const reply = await api.decide(draft.draftId, id, draft.version, decision)
         rememberTime(reply)
+        if (reply.kind === 'payment_status' && reply.data.status === 'processing') {
+          await reload()
+          return
+        }
       } catch (e) {
         const refreshed = await reload().then(
           () => true,
@@ -411,11 +445,57 @@ export const useChat = defineStore('chat', () => {
       clear()
     })
   }
+  function hasProcessingStatus(id: string, version: number) {
+    return messages.value.some(
+      (m) =>
+        m.kind === 'payment_status' &&
+        m.data.draftId === id &&
+        m.data.version === version &&
+        m.data.status === 'processing',
+    )
+  }
+  async function retryDecision(message: Message<'payment_status'>) {
+    await run(async () => {
+      await reload()
+      const saved = messages.value.find((m) => m.messageId === message.messageId)
+      if (
+        saved?.kind !== 'payment_status' ||
+        saved.data.status !== 'processing' ||
+        !saved.actions.includes('retry')
+      )
+        return
+      const { draftId, version } = saved.data
+      if (version === undefined) throw new ApiError(409, 'В истории отсутствует версия решения.')
+      const key = 'action:' + draftId + ':' + version
+      const original = cached<Decision | null>(key, null)
+      if (!original)
+        throw new ApiError(409, 'Исходное кнопочное решение недоступно. Проверьте статус операции.')
+      try {
+        const reply = await (
+          await client()
+        ).decide(draftId, original.id, version, original.decision)
+        rememberTime(reply)
+        await reload()
+        if (reply.kind === 'payment_status' && reply.data.status !== 'processing')
+          localStorage.removeItem(scope + key)
+      } catch (error) {
+        await reload().catch(() => {})
+        if (hasFinalDraftStatus(draftId)) {
+          localStorage.removeItem(scope + key)
+          return
+        }
+        throw error
+      }
+    })
+  }
   function hasFinalDraftStatus(draftId: string) {
     return (
       conversation.value?.activeDraft?.draftId !== draftId &&
       messages.value.some(
-        (message) => message.kind === 'payment_status' && message.data.draftId === draftId,
+        (message) =>
+          message.kind === 'payment_status' &&
+          message.data.draftId === draftId &&
+          message.data.status !== 'processing',
       )
     )
   }
@@ -457,6 +537,7 @@ export const useChat = defineStore('chat', () => {
     send,
     stop,
     decide,
+    retryDecision,
     explain,
     explanation,
   }

@@ -11,6 +11,22 @@ class CreateConversation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class DraftRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    draftId: UUID
+    version: int = Field(ge=1)
+
+
+class DraftDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    actionId: UUID
+    version: int = Field(ge=1)
+    decision: Literal["confirm", "cancel"]
+    channel: Literal["WEB", "IOS"]
+
+
 class SendMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -18,6 +34,7 @@ class SendMessage(BaseModel):
     text: str = Field(min_length=1)
     channel: Literal["WEB", "IOS"]
     inputMode: Literal["text", "voice"] = "text"
+    draftRef: DraftRef | None = None
 
     @field_validator("text")
     @classmethod
@@ -32,7 +49,16 @@ class Message(BaseModel):
     traceId: UUID
     role: Literal["user", "assistant"]
     kind: Literal[
-        "user_text", "clarification", "search_result", "draft", "forecast", "error"
+        "user_text",
+        "assistant_text",
+        "clarification",
+        "search_result",
+        "draft",
+        "forecast",
+        "payment_status",
+        "explanation",
+        "legal_answer",
+        "error",
     ]
     text: str
     data: dict[str, JsonValue] = Field(default_factory=dict)
@@ -63,7 +89,15 @@ class DraftDetails(BaseModel):
 class DraftView(DraftDetails):
     draftId: UUID
     version: int
-    status: Literal["pending_confirmation"] = "pending_confirmation"
+    status: Literal[
+        "pending_confirmation",
+        "superseded",
+        "processing",
+        "executed",
+        "accepted",
+        "rejected",
+        "cancelled",
+    ] = "pending_confirmation"
 
 
 class ConversationView(ConversationCreated):

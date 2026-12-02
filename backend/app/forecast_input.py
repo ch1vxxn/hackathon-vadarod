@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal, cast
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -66,6 +67,7 @@ class ForecastEntry(BaseModel):
     document_id: int | None = None
     estimate: bool = False
     settled: bool = False
+    draft_id: UUID | None = None
 
 
 class ForecastContext(BaseModel):
@@ -235,4 +237,7 @@ def merge_entry(previous: ForecastEntry, update: ForecastEntry) -> ForecastEntry
             if update.amount is not None or update.document_id is not None
             else previous.estimate
         ),
+        draft_id=previous.draft_id
+        if update.amount is None and update.document_id is None
+        else None,
     )

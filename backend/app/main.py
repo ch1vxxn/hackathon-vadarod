@@ -1,26 +1,35 @@
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from http import HTTPStatus
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from google import genai
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.v1.bank import router as bank_router
 from app.api.v1.conversations import router as conversations_router
+from app.api.v1.drafts import router as drafts_router
+from app.api.v1.traces import router as traces_router
+from app.audit import configure_logging, log_http
+from app.audit import request_id as audit_request_id
+from app.chat_model import ChatModel
 from app.conversation_schemas import Message
 from app.core import get_settings
 from app.errors import ApiError
+from app.gemini_chat import GeminiChat
+from app.local_chat import LocalChat
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    configure_logging()
     settings = get_settings()
     if len(settings.bank_jwt_secret.get_secret_value().encode()) < 32:
         raise RuntimeError("BANK_JWT_SECRET должен содержать не менее 32 байт.")
@@ -38,12 +47,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
     app.state.bank_sessions = async_sessionmaker(bank_engine, expire_on_commit=False)
     try:
-        async with httpx.AsyncClient(
-            base_url=settings.bank_base_url,
-            timeout=5.0,
-            trust_env=False,
-        ) as bank_http:
-            app.state.bank_http = bank_http
+        async with AsyncExitStack() as stack:
+            app.state.bank_http = await stack.enter_async_context(
+                httpx.AsyncClient(
+                    base_url=settings.bank_base_url, timeout=5.0, trust_env=False
+                )
+            )
+            chat: ChatModel | None = None
+            key = settings.gemini_api_key.get_secret_value()
+            if settings.bubi_chat_url:
+                chat_http = await stack.enter_async_context(
+                    httpx.AsyncClient(timeout=15.0, trust_env=False)
+                )
+                chat = LocalChat(
+                    chat_http,
+                    settings.bubi_chat_url,
+                    settings.bubi_chat_model,
+                    api_key=settings.bubi_chat_api_key.get_secret_value(),
+                )
+            elif key:
+                gemini = await stack.enter_async_context(genai.Client(api_key=key).aio)
+                chat = GeminiChat(gemini, settings.gemini_model)
+            app.state.chat_model = chat
             yield
     finally:
         await bank_engine.dispose()
@@ -63,6 +88,29 @@ app.add_middleware(
 )
 app.include_router(bank_router)
 app.include_router(conversations_router)
+app.include_router(drafts_router)
+app.include_router(traces_router)
+
+
+@app.middleware("http")
+async def correlate(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
+    try:
+        correlation = UUID(request.headers.get("X-Request-ID", ""))
+    except ValueError:
+        correlation = uuid4()
+    token = audit_request_id.set(correlation)
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        response.headers.setdefault("X-Request-ID", str(correlation))
+        return response
+    finally:
+        route = getattr(request.scope.get("route"), "path", "unmatched")
+        log_http(request.method, route, "error" if status >= 400 else "ok", status)
+        audit_request_id.reset(token)
 
 
 @app.exception_handler(ApiError)
@@ -71,11 +119,12 @@ async def api_error(request: Request, error: ApiError) -> JSONResponse:
     if request.url.path.startswith("/bubi/v1/"):
         message = Message(
             messageId=uuid4(),
-            traceId=uuid4(),
+            traceId=error.trace_id or uuid4(),
             role="assistant",
             kind="error",
             text=error.message,
-            data={"code": error.code},
+            data={"code": error.code, **error.data},
+            actions=["explain"] if error.trace_id else [],
         )
         return JSONResponse(
             message.model_dump(mode="json"), status_code=error.status, headers=headers

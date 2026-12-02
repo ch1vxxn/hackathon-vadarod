@@ -1,0 +1,19 @@
+{
+  "client": "Web",
+  "source": "POST /bubi/v1/conversations/fbce4d39-5f4d-40f6-af53-9e3c7c31f120/messages",
+  "userText": "Тест с Web",
+  "response": {
+    "messageId": "c20667e1-1ab5-4091-9151-fd2d5d9f1a2b",
+    "traceId": "4124cc73-0ca7-4c16-a3d7-1b4ab7669255",
+    "role": "assistant",
+    "kind": "clarification",
+    "text": "Уточните, какую операцию вы хотите выполнить.",
+    "data": {
+      "missing": [
+        "intent"
+      ]
+    },
+    "actions": []
+  },
+  "channel": "WEB"
+}

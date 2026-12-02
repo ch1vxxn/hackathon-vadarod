@@ -19,7 +19,7 @@ from app.forecast_input import (
     now_minsk,
     parse_forecast,
 )
-from app.models import Conversation
+from app.models import Conversation, PaymentDraft
 from app.payment_input import parse_payment
 from app.payment_workflow import CENT, active_draft, draft_view
 from app.schemas import BalanceView, PayDocRequisites
@@ -333,6 +333,20 @@ async def _forecast(
             missing=["account"],
         )
     payment = request.entries.get("payment")
+    prior_payment = context.entries.get("payment")
+    if (
+        prior_payment
+        and prior_payment.draft_id
+        and (not payment or (payment.amount is None and not payment.document_id))
+    ):
+        prior_draft = await session.get(PaymentDraft, prior_payment.draft_id)
+        if (
+            prior_draft is not None
+            and prior_draft.conversation_id == conversation.id
+            and prior_draft.owner_id == conversation.owner_id
+            and prior_draft.status == "executed"
+        ):
+            prior_payment.settled = True
     draft = None
     if (
         payment
@@ -356,6 +370,15 @@ async def _forecast(
             step="accounts",
         )
     _apply_inputs(context, request)
+    if (
+        draft is not None
+        and (tracked := context.entries.get("payment"))
+        and not tracked.settled
+        and tracked.amount is None
+        and not tracked.document_id
+        and draft.payerAccount == context.account
+    ):
+        tracked.draft_id = draft.draftId
     if request.invalid_date or (context.until and context.until < now.date()):
         context.until = None
         return _reply(
@@ -426,12 +449,27 @@ async def _forecast(
     return _reply(trace_id, "forecast", text, **data.model_dump(mode="json"))
 
 
+async def forecast_from_inputs(
+    session: AsyncSession,
+    conversation: Conversation,
+    context: ForecastContext,
+    request: ForecastInput,
+    bank: BankGateway,
+    trace_id: UUID,
+) -> Message:
+    return await _forecast(
+        session, conversation, context, request, bank, trace_id, now_minsk()
+    )
+
+
 async def forecast_reply(
     session: AsyncSession,
     conversation: Conversation,
     bank: BankGateway,
     text: str,
     trace_id: UUID,
+    *,
+    explicit_intent: bool = False,
 ) -> Message | None:
     saved = conversation.forecast_context
     context = (
@@ -439,7 +477,7 @@ async def forecast_reply(
         if saved is not None
         else ForecastContext()
     )
-    if not forecast_intent(text):
+    if not explicit_intent and not forecast_intent(text):
         if not context.waiting:
             return None
         if parse_payment(text).intent is not None:

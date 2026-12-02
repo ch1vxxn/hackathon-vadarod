@@ -8,11 +8,13 @@ from pydantic import JsonValue, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.audit import emit
 from app.bank_gateway import BankGateway, BankReadError
 from app.conversation_schemas import DraftDetails, DraftView, Message
-from app.models import Conversation, PaymentDraft
+from app.models import Conversation, PaymentDecision, PaymentDraft
 from app.payment_input import (
     IBAN,
+    Intent,
     PaymentContext,
     PaymentInput,
     parse_payment,
@@ -44,6 +46,24 @@ async def active_draft(
     return drafts.one_or_none()
 
 
+async def last_executed_payment(
+    session: AsyncSession, conversation: Conversation
+) -> PaymentDecision | None:
+    query = (
+        select(PaymentDecision)
+        .where(
+            PaymentDecision.conversation_id == conversation.id,
+            PaymentDecision.owner_id == conversation.owner_id,
+            PaymentDecision.complete.is_(True),
+            PaymentDecision.response["data"]["status"].as_string() == "executed",
+            PaymentDecision.document_id.is_not(None),
+        )
+        .order_by(PaymentDecision.created_at.desc(), PaymentDecision.id.desc())
+        .limit(1)
+    )
+    return (await session.scalars(query)).one_or_none()
+
+
 def draft_view(draft: PaymentDraft) -> DraftView:
     return DraftView.model_validate(
         {
@@ -68,6 +88,7 @@ def _message(
         kind=kind,
         text=text,
         data=data,
+        actions=["confirm", "cancel"] if kind == "draft" else [],
     )
 
 
@@ -104,6 +125,8 @@ def _context(
         )
     if request.intent == "search":
         return PaymentContext(intent="search")
+    if request.intent == "search_then_draft":
+        return PaymentContext(intent="draft")
     if request.intent == "draft":
         if (
             previous
@@ -236,7 +259,11 @@ async def _prepare(
         or context.amount >= Decimal(10000000000000)
     ):
         return _clarify(
-            trace_id, context, ["amount"], "Укажите положительную сумму платежа."
+            trace_id,
+            context,
+            ["amount"],
+            "Укажите положительную сумму платежа.",
+            reason="invalid_amount",
         )
     purpose = context.purpose
     if not purpose and context.same_contract:
@@ -382,6 +409,9 @@ async def payment_reply(
     bank: BankGateway,
     text: str,
     trace_id: UUID,
+    *,
+    intent: Intent | None = None,
+    executed: PaymentDecision | None = None,
 ) -> Message:
     previous = (
         PaymentContext.model_validate(conversation.payment_context)
@@ -389,12 +419,50 @@ async def payment_reply(
         else None
     )
     request = parse_payment(text, missing=previous.missing if previous else None)
+    if intent is not None:
+        request.intent = intent
+    repeat = request.intent == "repeat"
     active = (
         await active_draft(session, conversation)
-        if request.intent in {"draft", "edit"} or previous and previous.missing
+        if request.intent in {"draft", "search_then_draft", "edit", "repeat"}
+        or previous
+        and previous.missing
         else None
     )
-    context = _context(previous, request, active)
+    context: PaymentContext | None
+    if repeat:
+        if executed is None:
+            return _message(
+                trace_id,
+                "clarification",
+                "В этом диалоге ещё нет исполненного платежа. Укажите получателя или номер исходного документа.",
+                {"missing": ["recipient", "documentId"]},
+            )
+        if (
+            request.invalid_period
+            or request.date_from is not None
+            or request.document_id is not None
+            and request.document_id != executed.document_id
+        ):
+            return _message(
+                trace_id,
+                "clarification",
+                "Уточните исходный платёж. Можно сначала найти его по номеру документа или периоду.",
+                {"missing": ["documentId"]},
+            )
+        previous_card = DraftDetails.model_validate(executed.snapshot.get("details"))
+        context = PaymentContext(
+            intent="draft",
+            amount=previous_card.amount,
+            currency=previous_card.currency,
+            payer_iban=previous_card.payerAccount,
+            recipient_unp=previous_card.recipientUnp,
+            recipient_iban=previous_card.recipientAccount,
+            purpose=previous_card.purpose,
+        )
+        request.same_contract = False
+    else:
+        context = _context(previous, request, active)
     if context is None:
         return _message(
             trace_id,
@@ -403,6 +471,8 @@ async def payment_reply(
             {"missing": ["intent"]},
         )
     _update_context(context, request)
+    if repeat and executed is not None:
+        context.source_document_id = executed.document_id
     if request.intent == "edit":
         if re.search(r"\bсумм\w*", text, re.IGNORECASE) and (
             request.amount is None and request.amount_delta is None
@@ -418,10 +488,13 @@ async def payment_reply(
             session, conversation, context, request, active, bank, text, trace_id
         )
     except BankReadError as exc:
+        recovery = "Повторите запрос."
+        if exc.step == "documents":
+            recovery += " Пока история недоступна, можно рассчитать прогноз по известным расходам."
         reply = _message(
             trace_id,
             "error",
-            f"Не удалось получить {BANK_STEPS[exc.step]}. Повторите запрос.",
+            f"Не удалось получить {BANK_STEPS[exc.step]}. {recovery}",
             {"code": "BANK_READ_FAILED", "step": exc.step},
         )
         if not context.missing:
@@ -467,6 +540,16 @@ async def _process(
         and ("documentId" in context.missing or not recipients)
     ):
         recipients = [requested_doc[1].recipient_unp]
+    if request.intent == "repeat" and recipients != [context.recipient_unp]:
+        return _clarify(
+            trace_id,
+            context,
+            ["recipient"],
+            "Получатель отличается от прошлого платежа или не определён. Уточните, какой платёж повторить.",
+        )
+    invalid_amount = (
+        context.intent == "draft" and context.amount is not None and context.amount <= 0
+    )
     if len(recipients) != 1:
         if recipients:
             context.recipient_unp = None
@@ -481,8 +564,16 @@ async def _process(
         context.recipient_unp = None
         context.source_document_id = None
         missing = ["recipient"]
-        if context.intent == "draft" and context.amount is None:
+        if context.intent == "draft" and (context.amount is None or invalid_amount):
             missing.append("amount")
+        if invalid_amount:
+            return _clarify(
+                trace_id,
+                context,
+                missing,
+                "Укажите получателя и положительную сумму.",
+                reason="invalid_amount",
+            )
         return _clarify(
             trace_id,
             context,
@@ -499,6 +590,20 @@ async def _process(
     context.recipient_unp = recipients[0]
     if request.document_id is not None:
         context.source_document_id = request.document_id
+    if invalid_amount:
+        return _clarify(
+            trace_id,
+            context,
+            ["amount"],
+            "Укажите положительную сумму платежа.",
+            reason="invalid_amount",
+        )
+    if (
+        context.intent == "draft"
+        and "amount" in context.missing
+        and context.amount is None
+    ):
+        return _clarify(trace_id, context, ["amount"], "Укажите сумму платежа.")
     matches = [
         (doc, item)
         for doc, item in history
@@ -510,6 +615,14 @@ async def _process(
         )
         and (context.date_to is None or _operation_time(item).date() <= context.date_to)
     ]
+    emit(
+        "payment.search",
+        "ok" if matches else "empty",
+        dateFrom=context.date_from.isoformat() if context.date_from else None,
+        dateTo=context.date_to.isoformat() if context.date_to else None,
+        recipientUnp=context.recipient_unp,
+        matches=len(matches),
+    )
     if not matches:
         context.source_document_id = None
         return _clarify(

@@ -9,7 +9,16 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core import get_settings
-from app.models import Account, Client, ClientCounterparty, Counterparty, Document
+from app.legal_corpus import CORPUS_PATH, Corpus, activate
+from app.models import (
+    Account,
+    Client,
+    ClientCounterparty,
+    Conversation,
+    Counterparty,
+    Document,
+    PaymentDecision,
+)
 from app.schemas import BankFixture
 
 FIXTURE_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "bank.json"
@@ -20,7 +29,18 @@ def read_fixture() -> BankFixture:
     return BankFixture.model_validate_json(FIXTURE_PATH.read_bytes())
 
 
-async def load_fixture(mode: Literal["seed", "reset"], fixture: BankFixture) -> None:
+async def load_corpus(corpus: Corpus) -> str:
+    engine = create_async_engine(get_settings().database_url, hide_parameters=True)
+    try:
+        async with async_sessionmaker(engine)() as session:
+            return await activate(session, corpus)
+    finally:
+        await engine.dispose()
+
+
+async def load_fixture(
+    mode: Literal["seed", "reset"], fixture: BankFixture, *, full: bool = False
+) -> None:
     engine = create_async_engine(get_settings().database_url, hide_parameters=True)
     try:
         async with async_sessionmaker(engine).begin() as session:
@@ -33,6 +53,12 @@ async def load_fixture(mode: Literal["seed", "reset"], fixture: BankFixture) -> 
             if mode == "seed" and await session.scalar(select(Client.id).limit(1)):
                 return
             if mode == "reset":
+                if full:
+                    await session.execute(delete(Conversation))
+                elif await session.scalar(select(PaymentDecision.id).limit(1)):
+                    raise ValueError(
+                        "Для сброса после платёжных решений остановите API и используйте reset --all."
+                    )
                 for table in (
                     Document,
                     ClientCounterparty,
@@ -107,7 +133,10 @@ def main() -> None:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("seed")
-    commands.add_parser("reset")
+    reset = commands.add_parser("reset")
+    reset.add_argument("--all", action="store_true")
+    legal = commands.add_parser("legal-load")
+    legal.add_argument("--file", type=Path, default=CORPUS_PATH)
     token = commands.add_parser("token")
     token.add_argument("client_id", type=int)
     args = parser.parse_args()
@@ -127,8 +156,25 @@ def main() -> None:
                 algorithm="HS256",
             )
         )
+    elif args.command == "legal-load":
+        try:
+            corpus = Corpus.model_validate_json(args.file.read_bytes())
+            version = asyncio.run(load_corpus(corpus))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(
+            f"Активный корпус {version}, источники: "
+            + ", ".join(item.sourceId for item in corpus.fragments)
+        )
     else:
-        asyncio.run(load_fixture(args.command, read_fixture()))
+        try:
+            asyncio.run(
+                load_fixture(
+                    args.command, read_fixture(), full=getattr(args, "all", False)
+                )
+            )
+        except ValueError as error:
+            parser.error(str(error))
 
 
 if __name__ == "__main__":

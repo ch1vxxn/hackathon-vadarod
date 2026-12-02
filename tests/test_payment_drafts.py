@@ -63,7 +63,7 @@ async def test_find_draft_edit_and_restore(
     assert pending.json()["data"]["missing"] == ["payerAccount"]
     created = await send(client, chat, auth, "С первого счёта", "IOS")
     assert created.json()["kind"] == "draft", created.text
-    assert created.json()["actions"] == []
+    assert created.json()["actions"][:2] == ["confirm", "cancel"]
     card = created.json()["data"]
     assert card["version"] == 1 and card["amount"] == "1000.00"
     assert card["sourceDocumentId"] == 20095193

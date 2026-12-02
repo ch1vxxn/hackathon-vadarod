@@ -178,7 +178,12 @@ function isLiveMessage(value: unknown): value is Message {
     case 'forecast':
       return isForecast(data)
     case 'payment_status':
-      return nonEmpty(data.draftId) && nonEmpty(data.status) && optional(data.documentId, integer)
+      return (
+        nonEmpty(data.draftId) &&
+        nonEmpty(data.status) &&
+        optional(data.version, integer) &&
+        optional(data.documentId, (id) => nullable(id, integer))
+      )
     case 'explanation':
       return (
         arrayOf(data.steps, string) &&
@@ -192,7 +197,8 @@ function isLiveMessage(value: unknown): value is Message {
         ) &&
         nonEmpty(data.asOf) &&
         arrayOf(data.claims, isLegalClaim) &&
-        arrayOf(data.citations, isLegalCitation)
+        arrayOf(data.citations, isLegalCitation) &&
+        optional(data.forecast, (f) => object(f) && isForecast(f))
       )
     default:
       return false
@@ -274,7 +280,7 @@ async function request(
   missingMessage?: string,
   stream?: GenerationStream,
 ): Promise<unknown> {
-  const timeout = AbortSignal.timeout(12000)
+  const timeout = AbortSignal.timeout(20000)
   const deadline = new AbortController()
   const expire = () => deadline.abort(timeout.reason)
   timeout.addEventListener('abort', expire, { once: true })
@@ -334,10 +340,10 @@ const live: Adapter = {
       invalidResponse()
     return { conversationId: key, messages: value.messages, activeDraft: value.activeDraft }
   },
-  async send(key, clientMessageId, text, inputMode, stream) {
+  async send(key, clientMessageId, text, inputMode, draftRef, stream) {
     const value = await request(
       '/conversations/' + id(key) + '/messages',
-      { clientMessageId, text, channel: 'WEB', inputMode },
+      { clientMessageId, text, channel: 'WEB', inputMode, draftRef },
       undefined,
       stream,
     )

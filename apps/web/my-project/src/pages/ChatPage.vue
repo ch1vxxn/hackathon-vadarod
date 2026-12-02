@@ -224,6 +224,11 @@ async function send() {
   }
 }
 function retry(i: number) {
+  const message = chat.messages[i]
+  if (message?.kind === 'payment_status') {
+    void chat.retryDecision(message)
+    return
+  }
   const previous = chat.messages.slice(0, i).findLast((m) => m.role === 'user')
   if (previous) fill(previous.text, previous.messageId)
 }
