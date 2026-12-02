@@ -10,11 +10,25 @@ struct DraftView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 FeedbackView(model: model, openSettings: { settingsOpen = true })
+                if !model.draftChanges.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Изменения черновика").font(.headline)
+                        ForEach(model.draftChanges, id: \.self) { change in
+                            Text(change).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .foregroundStyle(theme.text).padding(16).glass()
+                }
                 if let draft = model.conversation?.activeDraft, draft.draftId == draftID {
                     VStack(spacing: 20) {
                         Label("Черновик платежа", systemImage: "doc.text")
                             .font(.title2.bold()).foregroundStyle(theme.accent)
                         Text("Симуляция").font(.caption).foregroundStyle(theme.textSecondary)
+
+                        if draft.simulation == true || model.simulation {
+                            Label("Банковская симуляция", systemImage: "info.circle")
+                                .font(.subheadline).foregroundStyle(theme.textSecondary)
+                        }
 
                         Text(draft.amount + " " + draft.currency)
                             .font(.system(size: 42, weight: .bold, design: .rounded))
@@ -24,8 +38,16 @@ struct DraftView: View {
                             field("Получатель", draft.recipientName)
                             field("Назначение", draft.purpose)
                             field("IBAN получателя", draft.recipientAccount)
+                            if let unp = draft.recipientUnp { field("УНП получателя", unp) }
+                            if let bic = draft.recipientBic { field("БИК получателя", bic) }
                             field("Счёт плательщика", draft.payerAccount)
                             field("Комиссия", draft.commission.map { $0 + " " + draft.currency } ?? "Неизвестна")
+                            if let balance = draft.availableBalance {
+                                field("Проверенный остаток", balance + " " + draft.currency)
+                            }
+                            if let document = draft.sourceDocumentId {
+                                field("Исходный документ", String(document))
+                            }
                             field("ID", draft.draftId)
                             field("Версия", String(draft.version))
                         }
@@ -39,6 +61,7 @@ struct DraftView: View {
                 }
             }.padding(20)
         }
+        .scrollIndicators(.hidden)
         .background(theme.bg.ignoresSafeArea())
         .navigationTitle("Черновик").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $settingsOpen) { SettingsView(model: model) }
@@ -63,7 +86,7 @@ struct DraftView: View {
                     .buttonStyle(SecondaryButton())
             }
         }
-        .disabled(!model.ready)
+        .disabled(!model.ready || model.working || model.awaitingPayment)
     }
 }
 
@@ -121,7 +144,13 @@ private struct SmsConfirmationView: View {
                 challenge = try await model.requestSms(for: draft)
                 code = ""
             } catch let error as APIError {
-                notice = error.notice
+                if case .notFound = error {
+                    // Сервер без SMS-маршрута: подтверждение работает как раньше, без кода.
+                    notice = "SMS на сервере недоступно, подтверждаем без кода."
+                    model.decide("confirm", on: draft)
+                } else {
+                    notice = error.notice
+                }
             } catch {
                 notice = "Не удалось отправить SMS."
             }

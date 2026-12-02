@@ -5,7 +5,10 @@ struct Conversation: Decodable, Sendable {
 
     func actions(for draft: Draft) -> Set<String> {
         for message in messages.reversed() {
-            if case let .draft(card) = message.payload, card == draft { return message.allowedActions }
+            if case let .draft(card) = message.payload,
+               card.draftId == draft.draftId, card.version == draft.version {
+                return message.allowedActions
+            }
         }
         return []
     }

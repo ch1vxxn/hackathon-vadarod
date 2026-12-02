@@ -3,6 +3,8 @@
 <plist version="1.0"><dict>
 <key>BubiBaseURL</key><string>$(BUBI_BASE_URL)</string>
 <key>BubiConversationID</key><string>$(BUBI_CONVERSATION_ID)</string>
+<key>NSMicrophoneUsageDescription</key><string>Чтобы диктовать сообщение в чате BUBI.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Чтобы преобразовать речь в текст перед отправкой сообщения.</string>
 <key>NSLocalNetworkUsageDescription</key><string>BUBI подключается к демо-серверу команды в локальной сети.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>CFBundleDevelopmentRegion</key><string>ru</string>

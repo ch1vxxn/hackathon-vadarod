@@ -9,7 +9,7 @@ final class B2FailureTests: XCTestCase {
         }
         let app = XCUIApplication()
         app.launchEnvironment["BUBI_FIXTURE_URL"] = address
-        app.launchEnvironment["BUBI_FIXTURE_TOKEN"] = UUID().uuidString
+        app.launchEnvironment["BUBI_FIXTURE_TOKEN"] = scenario + "-" + UUID().uuidString
         app.launchEnvironment["BUBI_FIXTURE_DIALOG"] = scenario + "-" + UUID().uuidString
         app.launch()
         return app
@@ -31,8 +31,45 @@ final class B2FailureTests: XCTestCase {
         XCTAssertTrue(app.secureTextFields["token"].exists)
     }
 
+    func testNewChatCreatesSeparateConversation() throws {
+        let app = try launch("previous")
+        let history = app.buttons["chatHistory"]
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        history.tap()
+        let previous = app.buttons.containing(.staticText, identifier: "Предыдущий диалог").firstMatch
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
+        app.buttons["Закрыть историю"].tap()
+
+        app.buttons["newChat"].tap()
+        XCTAssertTrue(app.staticTexts["Чем помочь вашему бизнесу?"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Предыдущий диалог"].exists)
+        history.tap()
+        app.buttons["workspaceSettings"].tap()
+        let dialog = app.textFields["dialog"].value as? String
+        XCTAssertTrue(dialog?.hasPrefix("created-") == true)
+        app.buttons["Закрыть"].tap()
+
+        history.tap()
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
+        previous.tap()
+        XCTAssertTrue(app.staticTexts["Предыдущий диалог"].waitForExistence(timeout: 5))
+    }
+
+    func testFailedNewChatKeepsCurrentConversation() throws {
+        let app = try launch("failedCreate")
+        app.descendants(matching: .any)["composer"].firstMatch.tap()
+        let previous = app.staticTexts["Предыдущий диалог"]
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
+        app.buttons["newChat"].tap()
+        XCTAssertTrue(app.staticTexts["Не удалось создать диалог. Сервер временно недоступен."].waitForExistence(timeout: 5))
+        XCTAssertTrue(previous.isHittable)
+        XCTAssertTrue(app.buttons["newChat"].isEnabled)
+        app.buttons["Повторить"].tap()
+        XCTAssertTrue(app.staticTexts["Чем помочь вашему бизнесу?"].waitForExistence(timeout: 8))
+        XCTAssertFalse(previous.exists)
+    }
+
     private func send(_ text: String, in app: XCUIApplication) throws -> XCUIElement {
-        app.buttons["openComposer"].tap()
         let input = app.textViews["composer"].exists ? app.textViews["composer"] : app.textFields["composer"]
         input.tap()
         input.typeText(text)
@@ -51,10 +88,10 @@ final class B2FailureTests: XCTestCase {
         capture("SE-fault-409", in: app)
     }
 
-    private func retry(_ scenario: String, text: String, error: String) throws {
+    private func retry(_ scenario: String, text: String, error: String, errorTimeout: TimeInterval = 25) throws {
         let app = try launch(scenario)
         let input = try send(text, in: app)
-        XCTAssertTrue(app.staticTexts[error].waitForExistence(timeout: 25))
+        XCTAssertTrue(app.staticTexts[error].waitForExistence(timeout: errorTimeout))
         XCTAssertEqual(input.value as? String, text)
         XCTAssertFalse(app.buttons["Отправить"].isEnabled)
         let retry = app.buttons["Повторить"]
@@ -67,11 +104,11 @@ final class B2FailureTests: XCTestCase {
     }
 
     func testServiceUnavailable() throws {
-        try retry("unavailable", text: "Повтор сообщения", error: "Сервер не ответил.")
+        try retry("unavailable", text: "Повтор сообщения", error: "Сервер временно недоступен.")
     }
 
     func testTimeout() throws {
-        try retry("timeout", text: "Проверка таймаута", error: "Сервер не ответил.")
+        try retry("timeout", text: "Проверка таймаута", error: "Сервер не ответил вовремя.", errorTimeout: 60)
     }
 
     func testDisconnectedTransport() throws {

@@ -10,4 +10,17 @@ struct LegalAnswer: Decodable, Sendable {
     let claims: [Claim]
     let citations: [Citation]
     let forecast: Forecast?
+
+    var statusTitle: String {
+        switch status {
+        case "supported": "Подтверждено источниками"
+        case "needs_context": "Нужно уточнение"
+        case "insufficient_sources": "Недостаточно источников"
+        default: "Правовая справка"
+        }
+    }
+
+    var needsClarification: Bool {
+        status == "needs_context" || status == "insufficient_sources"
+    }
 }

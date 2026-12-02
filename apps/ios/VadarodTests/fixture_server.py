@@ -10,7 +10,7 @@ from urllib.parse import unquote
 from uuid import uuid4
 
 FIXTURES = Path(__file__).resolve().parents[3] / "docs/team/fixtures.json"
-samples = {row["kind"]: row for row in json.loads(FIXTURES.read_text())}
+samples = {row["kind"]: row for row in json.loads(FIXTURES.read_text(encoding="utf-8"))}
 dialog = {"conversationId": "fixture-dialog", "messages": [], "activeDraft": None}
 replays = {}
 
