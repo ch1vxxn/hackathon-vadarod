@@ -57,6 +57,7 @@ final class B2FailureTests: XCTestCase {
 
     func testFailedNewChatKeepsCurrentConversation() throws {
         let app = try launch("failedCreate")
+        app.descendants(matching: .any)["composer"].firstMatch.tap()
         let previous = app.staticTexts["Предыдущий диалог"]
         XCTAssertTrue(previous.waitForExistence(timeout: 5))
         app.buttons["newChat"].tap()

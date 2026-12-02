@@ -88,6 +88,7 @@ struct SettingsView: View {
                 .foregroundStyle(theme.text)
                 .tint(theme.accent)
             }
+            .scrollIndicators(.hidden)
             .background(theme.bg.ignoresSafeArea())
             .scrollDismissesKeyboard(.interactively)
             .autocorrectionDisabled().textInputAutocapitalization(.never)

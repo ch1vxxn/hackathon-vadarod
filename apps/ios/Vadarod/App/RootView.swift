@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-enum Route: Hashable { case draft(String), analytics, documents }
+enum Route: Hashable { case draft(String), documents }
 
 struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -15,6 +15,7 @@ struct RootView: View {
     @AppStorage("bubi.appearance") private var appearance = "system"
     @State private var showsSplash = true
     @State private var showsHistory = false
+    @State private var showsStart = true
 
     var body: some View {
         navigation
@@ -57,10 +58,8 @@ struct RootView: View {
             chatNavigation
                 .accessibilityHidden(showsHistory)
                 .allowsHitTesting(!showsHistory)
-            if showsHistory {
-                historyDrawer
-            }
         }
+        .overlay { historyDrawer }
         .tint(Theme.palette(for: colorScheme).accent)
         .sheet(isPresented: $settingsOpen) { SettingsView(model: model) }
         .sheet(isPresented: $profileOpen) { ProfileView(model: model) }
@@ -83,7 +82,8 @@ struct RootView: View {
                     else { model.newChat() }
                 },
                 openSettings: { settingsOpen = true },
-                openDraft: { path.append(.draft($0)) }
+                openDraft: { path.append(.draft($0)) },
+                showsStart: $showsStart
             )
             .environment(\.mascotMotionEnabled,
                          !showsSplash && path.isEmpty && !showsHistory && !settingsOpen && !profileOpen)
@@ -91,10 +91,9 @@ struct RootView: View {
                 switch route {
                 case let .draft(id):
                     DraftView(model: model, draftID: id)
-                case .analytics, .documents:
+                case .documents:
                     ConversationWorkspaceView(
                         model: model,
-                        section: route == .analytics ? .analytics : .documents,
                         openSettings: { settingsOpen = true },
                         ask: { prompt in
                             model.replaceComposerText(prompt)
@@ -111,32 +110,45 @@ struct RootView: View {
     private var historyDrawer: some View {
         GeometryReader { geometry in
             let width = min(390, geometry.size.width * 0.88)
-            HStack(spacing: 0) {
-                ChatHistoryView(
-                    model: model,
-                    openSession: { id in
-                        guard !model.working else { return }
-                        setHistory(open: false)
-                        model.openSession(id)
-                    },
-                    openSettings: { setHistory(open: false); settingsOpen = true },
-                    openAnalytics: { setHistory(open: false); path.append(.analytics) },
-                    openDocuments: { setHistory(open: false); path.append(.documents) },
-                    openProfile: { setHistory(open: false); profileOpen = true },
-                    close: { setHistory(open: false) }
-                )
-                .frame(width: width, height: geometry.size.height)
-                .accessibilityAddTraits(.isModal)
-                .accessibilityAction(.escape) { setHistory(open: false) }
+            ZStack(alignment: .leading) {
+                if showsHistory {
+                    Color.black.opacity(0.35)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { setHistory(open: false) }
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
 
-                Color.black.opacity(0.35)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture { setHistory(open: false) }
-                    .accessibilityHidden(true)
-                    .ignoresSafeArea(.container, edges: .vertical)
+                    ChatHistoryView(
+                        model: model,
+                        openSession: { id in
+                            guard !model.working else { return }
+                            setHistory(open: false)
+                            showsStart = false
+                            model.openSession(id)
+                        },
+                        openHome: {
+                            setHistory(open: false)
+                            path.removeAll()
+                            showsStart = true
+                        },
+                        openSettings: { setHistory(open: false); settingsOpen = true },
+                        openDocuments: { setHistory(open: false); path.append(.documents) },
+                        openProfile: { setHistory(open: false); profileOpen = true },
+                        close: { setHistory(open: false) }
+                    )
+                    .frame(width: width, height: geometry.size.height)
+                    .accessibilityAddTraits(.isModal)
+                    .accessibilityAction(.escape) { setHistory(open: false) }
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                    .zIndex(1)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.24), value: showsHistory)
         }
+        .accessibilityHidden(!showsHistory)
+        .allowsHitTesting(showsHistory)
         .ignoresSafeArea(.keyboard)
     }
 

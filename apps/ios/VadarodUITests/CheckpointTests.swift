@@ -14,16 +14,17 @@ final class CheckpointTests: XCTestCase {
         let history = app.buttons["chatHistory"]
         XCTAssertTrue(history.isHittable)
         history.tap()
-        let analytics = app.buttons["workspaceAnalytics"]
-        XCTAssertTrue(analytics.waitForExistence(timeout: 5))
-        XCTAssertTrue(analytics.isHittable)
-        analytics.tap()
-        XCTAssertTrue(app.navigationBars["Аналитика"].waitForExistence(timeout: 5))
-        XCTAssertFalse(keyboard.exists)
-        app.navigationBars["Аналитика"].buttons.firstMatch.tap()
-        history.tap()
+        let chats = app.buttons["workspaceChats"]
+        XCTAssertTrue(chats.waitForExistence(timeout: 5))
+        let home = app.buttons["workspaceHome"]
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
         app.buttons["workspaceDocuments"].tap()
         XCTAssertTrue(app.navigationBars["Документы"].waitForExistence(timeout: 5))
+        XCTAssertFalse(keyboard.exists)
+        app.navigationBars["Документы"].buttons.firstMatch.tap()
+        history.tap()
+        app.buttons["workspaceHome"].tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -34,7 +35,8 @@ final class CheckpointTests: XCTestCase {
         let history = app.buttons["chatHistory"]
         XCTAssertTrue(history.waitForExistence(timeout: 5))
         history.tap()
-        XCTAssertTrue(app.staticTexts["История чатов"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["workspaceChats"].waitForExistence(timeout: 5))
+        capture("Боковое меню", app)
 
         let profile = app.buttons["profile"]
         XCTAssertTrue(profile.waitForExistence(timeout: 5))
@@ -165,6 +167,7 @@ final class CheckpointTests: XCTestCase {
     func testLiveSharedHistory() async throws {
         let settings = try LiveSettings()
         let app = launchLive(settings)
+        enterChatFromStart(app)
         XCTAssertFalse(element(containing: "Симуляция", in: app).exists)
         let messages = try await Self.history(settings)
         let webText = ProcessInfo.processInfo.environment["B2_WEB_TEXT"] ?? "Тест с Web"
@@ -188,6 +191,7 @@ final class CheckpointTests: XCTestCase {
         capture("02-ios-response", app)
         app.terminate()
         app.launch()
+        enterChatFromStart(app)
         XCTAssertTrue(response.waitForExistence(timeout: 10))
         XCTAssertTrue(ownText.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["openDraft"].exists)
@@ -197,6 +201,7 @@ final class CheckpointTests: XCTestCase {
     @MainActor
     func testLiveB9MixedForecastAndTraces() throws {
         let app = launchLive(try LiveSettings())
+        enterChatFromStart(app)
         let why = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "trace-")).firstMatch
         XCTAssertTrue(why.waitForExistence(timeout: 12))
         reveal(why, in: app)
@@ -204,13 +209,9 @@ final class CheckpointTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Почему?"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Что произошло"].waitForExistence(timeout: 8))
         app.buttons["Готово"].tap()
-        app.buttons["chatHistory"].tap()
-        app.buttons["workspaceAnalytics"].tap()
-        XCTAssertTrue(app.navigationBars["Аналитика"].waitForExistence(timeout: 5))
         let headline = element(containing: "Прогноз до", in: app)
         reveal(headline, in: app)
         XCTAssertTrue(headline.exists)
-        XCTAssertFalse(app.staticTexts["Финансовый прогноз"].exists)
     }
 
     private struct HistoryMessage: Decodable {
@@ -225,6 +226,13 @@ final class CheckpointTests: XCTestCase {
         let (data, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         return try JSONDecoder().decode(History.self, from: data).messages
+    }
+
+    @MainActor
+    private func enterChatFromStart(_ app: XCUIApplication) {
+        if app.staticTexts["Чем помочь вашему бизнесу?"].exists {
+            app.descendants(matching: .any)["composer"].firstMatch.tap()
+        }
     }
 
     @MainActor

@@ -60,6 +60,7 @@ struct DraftView: View {
                 }
             }.padding(20)
         }
+        .scrollIndicators(.hidden)
         .background(theme.bg.ignoresSafeArea())
         .navigationTitle("Черновик").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $settingsOpen) { SettingsView(model: model) }

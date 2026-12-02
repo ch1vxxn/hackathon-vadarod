@@ -6,6 +6,7 @@ struct ChatView: View {
     let newChat: () -> Void
     let openSettings: () -> Void
     let openDraft: (String) -> Void
+    @Binding var showsStart: Bool
     @FocusState private var composing: Bool
     @State private var dictation = ChatDictation()
     @Environment(\.scenePhase) private var scenePhase
@@ -32,7 +33,10 @@ struct ChatView: View {
                 .accessibilityIdentifier(activity.icon == "waveform" ? "voiceListening" : "mascotActivity")
             }
             FeedbackView(model: model, openSettings: showSettings)
-            ScrollViewReader { reader in
+            if showsStart {
+                startScreen
+            } else {
+                ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if model.conversation?.messages.isEmpty != false {
@@ -68,6 +72,7 @@ struct ChatView: View {
                     .padding(.horizontal, 20).padding(.vertical, 8)
                     .background { Color.clear.contentShape(Rectangle()).onTapGesture { composing = false } }
                 }
+                .scrollIndicators(.hidden)
                 .defaultScrollAnchor(model.conversation?.messages.isEmpty == false ? .bottom : .top, for: .initialOffset)
                 .defaultScrollAnchor(
                     isFollowingLatest && model.conversation?.messages.isEmpty == false ? .bottom : nil,
@@ -91,17 +96,21 @@ struct ChatView: View {
                     withAnimation(animation) { reader.scrollTo("end", anchor: .bottom) }
                 }
             }
+            }
         }
         .onDisappear { dictation.stop() }
         .onChange(of: composing) { _, focused in
-            if focused { dictation.stop() }
+            if focused {
+                dictation.stop()
+                showsStart = false
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { dictation.stop() }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ChatComposer(
-                model: model, composing: $composing, send: sendComposer,
+                model: model, composing: $composing, send: sendComposer, newChat: startNewChat,
                 requestingPermission: dictation.requestingPermission, listening: dictation.isListening, finishing: dictation.isFinishing, toggleVoice: toggleVoice
             )
         }
@@ -152,7 +161,26 @@ struct ChatView: View {
     private func sendComposer() {
         dictation.stop()
         if model.state == .idle { showSettings() }
-        else { composing = false; model.send() }
+        else {
+            showsStart = false
+            composing = false
+            model.send()
+        }
+    }
+
+    // MARK: - Start screen (shown at launch before entering the chat)
+    private var startScreen: some View {
+        ScrollView {
+            WelcomeMini(select: { prompt in
+                model.replaceComposerText(prompt)
+                showsStart = false
+            })
+            .disabled(model.working || model.offline || model.awaitingPayment
+                      || (!model.ready && model.state != .idle))
+            .padding(.top, 16)
+            .padding(.horizontal, 20)
+        }
+        .scrollIndicators(.hidden)
     }
 
     private func explanation(for message: Message) -> (() -> Void)? {
@@ -212,7 +240,7 @@ struct ChatView: View {
             }
             Spacer()
 
-            Button { composing = false; dictation.stop(); newChat() } label: {
+            Button(action: startNewChat) {
                 EmeraldIcon(symbol: "plus")
                     .emeraldSurface(Circle(), material: .ultraThinMaterial)
             }
@@ -233,6 +261,13 @@ struct ChatView: View {
         dictation.stop()
         composing = true
     }
+
+    private func startNewChat() {
+        composing = false
+        dictation.stop()
+        if !model.settings.token.isEmpty, model.settings.url != nil { showsStart = false }
+        newChat()
+    }
 }
 
 // MARK: - Composer
@@ -240,6 +275,7 @@ private struct ChatComposer: View {
     @Bindable var model: ChatViewModel
     var composing: FocusState<Bool>.Binding
     let send: () -> Void
+    let newChat: () -> Void
     let requestingPermission: Bool
     let listening: Bool
     let finishing: Bool
@@ -258,6 +294,13 @@ private struct ChatComposer: View {
                 .frame(minHeight: 46, alignment: .leading)
                 .layoutPriority(1)
                 .disabled(requestingPermission || listening || finishing)
+
+            Button(action: newChat) {
+                EmeraldIcon(symbol: "plus")
+            }
+            .accessibilityLabel("Новый диалог")
+            .accessibilityIdentifier("composerNewChat")
+            .disabled(model.working || model.offline || requestingPermission || listening || finishing)
 
             Button(action: toggleVoice) {
                 EmeraldIcon(symbol: requestingPermission || listening ? "stop.fill" : "mic")
@@ -301,8 +344,9 @@ struct WelcomeMini: View {
                 .font(.headline)
                 .foregroundStyle(theme.text)
                 .accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 270 : 140),
-                                        spacing: 10, alignment: .top)], spacing: 10) {
+            LazyVGrid(columns: typeSize.isAccessibilitySize
+                      ? [GridItem(.flexible())]
+                      : [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                 ForEach(prompts, id: \.1) { icon, title, prompt in
                     Button { select(prompt) } label: { actionCard(icon: icon, title: title) }
                         .buttonStyle(PressFeedbackStyle())
@@ -314,42 +358,53 @@ struct WelcomeMini: View {
     }
 
     private var hero: some View {
-        VStack(spacing: 10) {
-            StartOrbView(diameter: 122, showsOrbit: true)
-                .frame(height: 144)
+        VStack(spacing: 12) {
+            StartOrbView(diameter: 150, showsOrbit: true)
+                .frame(height: 190)
                 .accessibilityHidden(true)
-            Text("Чем помочь вашему бизнесу?")
-                .font(.title2.bold()).foregroundStyle(theme.text)
-                .accessibilityAddTraits(.isHeader)
-            Text("Платежи, документы и финансы в одном чате.")
-                .font(.subheadline).foregroundStyle(theme.textSecondary)
+            VStack(spacing: 2) {
+                Text("Чем помочь")
+                    .foregroundStyle(theme.text)
+                Text("вашему бизнесу?")
+                    .foregroundStyle(theme.accent)
+            }
+            .font(.system(size: 28, weight: .bold, design: .rounded))
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Чем помочь вашему бизнесу?")
+            .accessibilityAddTraits(.isHeader)
+            Text("Платежи, документы и финансы в одном чате с AI")
+                .font(.subheadline)
+                .foregroundStyle(theme.textSecondary)
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
+        .padding(.vertical, 8)
     }
 
     private func actionCard(icon: String, title: String) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: icon)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(theme.accent)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 38, height: 38)
                     .background(theme.accentSoft.opacity(0.76), in: Circle())
                 Spacer()
                 Image(systemName: "arrow.up.right")
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(theme.textSecondary)
             }
             .accessibilityHidden(true)
+            Spacer(minLength: 2)
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(theme.text)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
-        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
+        .padding(14)
         .emeraldSurface(RoundedRectangle(cornerRadius: 22))
         .contentShape(RoundedRectangle(cornerRadius: 22))
     }

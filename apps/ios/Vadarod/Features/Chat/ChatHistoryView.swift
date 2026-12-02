@@ -3,31 +3,82 @@ import SwiftUI
 struct ChatHistoryView: View {
     let model: ChatViewModel
     let openSession: (String) -> Void
+    let openHome: () -> Void
     let openSettings: () -> Void
-    let openAnalytics: () -> Void
     let openDocuments: () -> Void
     let openProfile: () -> Void
     let close: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showsChats = true
 
     private var palette: Theme.HomePalette { Theme.homePalette(for: colorScheme) }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                menu("Аналитика", "chart.xyaxis.line", "workspaceAnalytics", openAnalytics)
-                menu("Документы", "doc.on.doc", "workspaceDocuments", openDocuments)
-                menu("Настройки", "gearshape", "workspaceSettings", openSettings)
-                Text("Чаты").font(.headline).foregroundStyle(palette.text)
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                VStack(alignment: .leading, spacing: 8) {
+                    menu("Главная", "house", "workspaceHome", openHome, selected: true)
+                    menu("Диалоги", "bubble.left.and.bubble.right", "workspaceChats") {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                            showsChats.toggle()
+                        }
+                    }
+                    if showsChats { chats }
+                    menu("Документы", "doc.on.doc", "workspaceDocuments", openDocuments)
+                    menu("Настройки", "gearshape", "workspaceSettings", openSettings)
+                }
             }
             .padding(.horizontal, 20).padding(.top, 12)
-            if model.sessions.isEmpty {
-                emptyState
-                    .padding(.horizontal, 24)
-                    .padding(.top, 80)
-            } else {
-                LazyVStack(spacing: 12) {
+        }
+        .scrollIndicators(.hidden)
+        .safeAreaInset(edge: .bottom) {
+            menu("Профиль", "person.crop.circle", "profile", openProfile)
+                .padding().background(palette.backgroundTop)
+        }
+        .background { HomeBackground() }
+    }
+
+    // MARK: - Header
+    private var header: some View {
+        HStack(spacing: 10) {
+            StartOrbView(diameter: 24, animated: false)
+                .frame(width: 42, height: 42)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("BUBI").font(.headline).foregroundStyle(palette.text)
+                Text("Бизнес-ассистент").font(.caption).foregroundStyle(palette.textSecondary)
+            }
+            Spacer(minLength: 0)
+            Button(action: openSettings) {
+                EmeraldIcon(symbol: "gearshape")
+                    .emeraldSurface(Circle(), material: .ultraThinMaterial)
+            }
+            .accessibilityLabel("Настройки демо")
+            .accessibilityIdentifier("settings")
+            Button(action: close) {
+                EmeraldIcon(symbol: "xmark")
+                    .emeraldSurface(Circle(), material: .ultraThinMaterial)
+            }
+            .accessibilityLabel("Закрыть историю")
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: - Chats
+    @ViewBuilder private var chats: some View {
+        if model.sessions.isEmpty {
+            Text("История пока пуста. Создайте диалог кнопкой «+» в чате.")
+                .font(.subheadline)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 10) {
                     ForEach(model.sessions) { session in
                         Button { openSession(session.id) } label: {
                             ChatSessionRow(session: session)
@@ -42,83 +93,27 @@ struct ChatHistoryView: View {
                         )
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
+                .padding(.vertical, 4)
             }
-        }
-        .safeAreaInset(edge: .bottom) {
-            menu("Профиль", "person.crop.circle", "profile", openProfile)
-                .padding().background(palette.backgroundTop)
-        }
-        .background { HomeBackground() }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            HStack(spacing: 4) {
-                Button(action: close) {
-                    EmeraldIcon(symbol: "chevron.left")
-                        .emeraldSurface(Circle(), material: .ultraThinMaterial)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Закрыть историю")
-                Spacer(minLength: 0)
-                Text("История чатов")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                Button(action: openSettings) {
-                    EmeraldIcon(symbol: "gearshape")
-                        .emeraldSurface(Circle(), material: .ultraThinMaterial)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Настройки демо")
-                .accessibilityIdentifier("settings")
-            }
-            .foregroundStyle(palette.text)
-            .padding(.horizontal, 12).padding(.bottom, 6)
-            .background(palette.backgroundTop)
+            .frame(maxHeight: 300)
+            .scrollIndicators(.hidden)
         }
     }
 
-    private func menu(_ title: String, _ icon: String, _ id: String, _ action: @escaping () -> Void) -> some View {
+    private func menu(_ title: String, _ icon: String, _ id: String,
+                      _ action: @escaping () -> Void, selected: Bool = false) -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .foregroundStyle(palette.accent)
                 .padding(.horizontal, 12)
+                .background(palette.accent.opacity(selected ? 0.14 : 0),
+                            in: RoundedRectangle(cornerRadius: 16))
                 .emeraldSurface(RoundedRectangle(cornerRadius: 16))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "bubble.left.and.bubble.right")
-                .font(.system(size: 30, weight: .medium))
-                .foregroundStyle(palette.accent)
-                .frame(width: 72, height: 72)
-                .background(Circle().fill(palette.accent.opacity(0.14)))
-                .accessibilityHidden(true)
-
-            Text("История пока пуста")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(palette.text)
-
-            Text("Создайте диалог кнопкой «+» в чате.")
-                .font(.subheadline)
-                .foregroundStyle(palette.textSecondary)
-                .multilineTextAlignment(.center)
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity)
-        .liquidGlass(
-            radius: 24,
-            tint: palette.glassTint,
-            fallback: palette.glassFallback,
-            border: palette.glassBorder
-        )
-        .accessibilityElement(children: .combine)
     }
 }
 
