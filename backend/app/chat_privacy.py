@@ -1,5 +1,7 @@
 import re
 
+from app.payment_input import BYN_CURRENCY
+
 _PRIVATE_TEXT = re.compile(
     r"(?:\b(?:[a-z]{2}\d{2}[a-z0-9 ]{12,}|https?://\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,})"
     r"|\b(?:\d[\s().+\-]*){5,}\b|\b\d+[.,]\d{2}\b"
@@ -8,7 +10,7 @@ _PRIVATE_TEXT = re.compile(
     r"clientid|documentid|customercreatorid|paydocby)\b"
     r"|\b(?:мо(?:й|я|ю|е|ё|и|их|его)|наш(?:а|и|его|их)?|у меня)\b"
     r"[^.!?]{0,50}\b(?:сч[её]т|баланс|плат[её]ж|карт|выписк|договор)\w*"
-    r"|\b(?:\d[\d\s.,]*\s*(?:byn|rub|usd|eur|рубл\w*|евро|доллар\w*))\b)",
+    rf"|\b(?:\d[\d\s.,]*\s*(?:{BYN_CURRENCY}|rub|usd|eur|евро|доллар\w*))\b)",
     re.IGNORECASE,
 )
 
@@ -18,6 +20,7 @@ _HINTS = (
     ("платёж", ("платеж", "платёж", "оплат", "транзакц", "перевод", "перечисл")),
     ("черновик", ("черновик", "поручен")),
     ("подготовить", ("подготов", "собер", "созд", "сформир", "оформ", "повтор")),
+    ("повторить", ("повтор", "заново")),
     (
         "изменить",
         ("измени", "поменя", "поправ", "замени", "исправ", "увелич", "уменьш"),
@@ -37,7 +40,11 @@ _HINTS = (
 
 
 def public_chat_text(text: str) -> bool:
-    return 0 < len(text) <= 4000 and not _PRIVATE_TEXT.search(text)
+    return (
+        0 < len(text) <= 4000
+        and "sk-" not in text.casefold()
+        and not _PRIVATE_TEXT.search(text)
+    )
 
 
 def bank_intent_hint(text: str) -> str:
