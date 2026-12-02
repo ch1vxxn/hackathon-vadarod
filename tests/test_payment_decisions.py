@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Callable
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -9,6 +10,7 @@ from sqlalchemy import func, select
 from test_payment_drafts import FIRST_ACCOUNT, open_chat, send
 
 from app.core import get_settings
+from app.local_chat import LocalChat
 from app.main import app
 from app.models import BankWriteReceipt, Document, PaymentDecision, TraceEvent
 
@@ -23,6 +25,94 @@ async def draft(client: httpx.AsyncClient, auth: dict[str, str]) -> tuple[str, s
 
 def decision_url(draft_id: str) -> str:
     return f"/bubi/v1/drafts/{draft_id}/decision"
+
+
+@pytest.mark.parametrize(
+    ("wording", "model_available"),
+    [
+        ("повторно подготовь платеж тоже на 1000 бун и по тому же договору", True),
+        ("Сделай ровно как в прошлый раз", True),
+        ("повторно подготовь платеж тоже на 1000 бун и по тому же договору", False),
+    ],
+)
+async def test_repetition_reuses_the_executed_payment_in_the_same_chat(
+    client: httpx.AsyncClient,
+    headers: Callable[..., dict[str, str]],
+    wording: str,
+    model_available: bool,
+) -> None:
+    auth = headers()
+    chat, draft_id = await draft(client, auth)
+    old = (await client.get(chat, headers=auth)).json()["activeDraft"]
+    executed = await client.post(
+        decision_url(draft_id),
+        headers=auth,
+        json={
+            "actionId": str(uuid4()),
+            "version": 1,
+            "decision": "confirm",
+            "channel": "WEB",
+        },
+    )
+    assert executed.status_code == 200
+    payment = executed.json()["data"]
+    assert payment["status"] == "executed"
+
+    requests = 0
+
+    def classify(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        body = json.loads(request.content)
+        assert (
+            "Исполненный платёж в этом диалоге: есть" in body["messages"][0]["content"]
+        )
+        prompt = body["messages"][-1]["content"]
+        if "1000 бун" in wording:
+            assert "1000 бун" not in prompt
+            assert all(
+                word in prompt for word in ("повторить", "подготовить", "платёж")
+            )
+        else:
+            assert wording in prompt
+        assert old["payerAccount"] not in request.content.decode()
+        assert old["recipientAccount"] not in request.content.decode()
+        assert str(payment["documentId"]) not in request.content.decode()
+        if not model_available:
+            return httpx.Response(503)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"category":"repeat","text":""}'}}]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(classify)) as local:
+        app.state.chat_model = LocalChat(local, "http://localhost:1234/v1", "test")
+        repeated = (await send(client, chat, auth, wording)).json()
+        app.state.chat_model = None
+    assert requests == 1
+    assert repeated["kind"] == "draft"
+    card = repeated["data"]
+    assert card["sourceDocumentId"] == payment["documentId"]
+    assert card["draftId"] != draft_id and card["version"] == 1
+    for field in ("amount", "currency", "payerAccount", "recipientAccount", "purpose"):
+        assert card[field] == old[field]
+    assert card["availableBalance"] == "23950.00"
+    async with app.state.sessions() as session:
+        assert (
+            await session.scalar(select(func.count()).select_from(BankWriteReceipt))
+            == 3
+        )
+        route = await session.scalar(
+            select(TraceEvent).where(
+                TraceEvent.trace_id == UUID(repeated["traceId"]),
+                TraceEvent.step == "chat.route",
+            )
+        )
+        assert route is not None and route.outcome == (
+            "model" if model_available else "fallback"
+        )
 
 
 async def test_two_channels_confirm_one_version(

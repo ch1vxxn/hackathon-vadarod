@@ -7,15 +7,24 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-Intent = Literal["search", "draft", "edit"]
+Intent = Literal["search", "draft", "search_then_draft", "edit", "repeat"]
 CurrencyCode = Literal["BYN", "RUB", "USD", "EUR"]
 IBAN = r"BY[0-9]{2}[A-Z0-9]{24}"
-_CURRENCY = r"BYN|RUB|USD|EUR|белорусск[а-яё ]+руб[а-яё]*|российск[а-яё ]+руб[а-яё]*|руб[а-яё]*|доллар[а-яё]*|евро"
+BYN_CURRENCY = r"byn|бун(?:а|ов)?|белорусск[а-яё ]+руб[а-яё]*|руб[а-яё]*"
+_CURRENCY = rf"{BYN_CURRENCY}|RUB|USD|EUR|российск[а-яё ]+руб[а-яё]*|доллар[а-яё]*|евро"
 _NUMBER = (
     r"[+\-−]?(?:[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+|[0-9]{1,15})(?:[.,][0-9]{1,2})?"
 )
 _WORD_AMOUNT = r"полторы тысячи|(?:одну? )?тысяч[ау]|две тысячи|три тысячи"
 AMOUNT_TOKEN = rf"(?<![\w.,+\-−])(?P<amount>{_NUMBER}|{_WORD_AMOUNT})(?![\d.,])"
+_SAME_CONTRACT = re.compile(r"\bпо тому же договору|\bто же назначение")
+_PAYMENT_CHAIN = re.compile(
+    r"^(?P<source>(?:пожалуйста[,\s]+)?(?:найди|поищи|отыщи|покажи|посмотри|подними)(?:те)?"
+    r"\s+.*?\b(?:оплат|плат[её]ж|перевод|операци|документ|поручени)\w*.*?)"
+    r"(?:\s+(?:а\s+)?(?:и(?:\s+(?:потом|затем|после этого))?|потом|затем|после этого)\s+"
+    r"|[,;]\s*(?:а\s+)?(?:(?:и|затем|потом|после этого)\s+)?)"
+    r"(?:подготовь|оформи|создай|сформируй|собери)(?:те)?\s+(?P<draft>.+)"
+)
 _DATE = r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})(?!\d)"
 _MONTHS = [
     "январ",
@@ -97,12 +106,12 @@ def parse_currency(text: str) -> CurrencyCode | None:
         return "USD"
     if re.search(r"\b(?:eur|евро)\b", text):
         return "EUR"
-    if re.search(r"\b(?:byn|руб[а-яё]*)\b", text):
+    if re.search(rf"\b(?:{BYN_CURRENCY})\b", text):
         return "BYN"
     return None
 
 
-def parse_amount(text: str) -> Decimal | None:
+def parse_amount(text: str, *, allow_leading: bool = False) -> Decimal | None:
     # Payment IDs, dates and agreement numbers are not amounts.
     without_dates = re.sub(_DATE, " ", text).strip()
     match = (
@@ -114,6 +123,8 @@ def parse_amount(text: str) -> Decimal | None:
         )
         or re.fullmatch(AMOUNT_TOKEN, without_dates, re.IGNORECASE)
     )
+    if match is None and allow_leading:
+        match = re.match(rf"{AMOUNT_TOKEN}(?=\s|$)", without_dates, re.IGNORECASE)
     if match is None:
         return None
     value = match["amount"].lower()
@@ -164,15 +175,22 @@ def parse_payment(text: str, *, missing: list[str] | None = None) -> PaymentInpu
     purpose_text = purpose[1].strip(' «»"') if purpose else None
     command = text[: purpose.start()] if purpose else text
     command = command.casefold().strip()
+    chain = _PAYMENT_CHAIN.match(command)
+    if chain and not (
+        re.search(r"\b(?:плат[её]ж|черновик|поручени)\w*", chain["draft"])
+        or _SAME_CONTRACT.search(chain["draft"])
+        or re.match(AMOUNT_TOKEN, chain["draft"])
+    ):
+        chain = None
+    search_text = chain["source"] if chain else command
+    draft_text = chain["draft"] if chain else command
     result = PaymentInput(
-        intent=_intent(command),
-        currency=parse_currency(command),
+        intent="search_then_draft" if chain else _intent(command),
+        currency=parse_currency(draft_text),
         purpose=purpose_text,
-        same_contract=bool(
-            re.search(r"\bпо тому же договору|\bто же назначение", command)
-        ),
+        same_contract=bool(_SAME_CONTRACT.search(draft_text)),
         same_account=bool(re.search(r"\bс того же сч[её]та", command)),
-        latest=bool(re.search(r"(?<!за )\bпоследн\w*|\bсам\w*\s+свеж", command)),
+        latest=bool(re.search(r"(?<!за )\bпоследн\w*|\bсам\w*\s+свеж", search_text)),
     )
     document = re.search(r"\bдокумент[а-яё]*\s*№?\s*([0-9]{1,18})\b", command)
     if not document and "documentId" in requested:
@@ -191,11 +209,17 @@ def parse_payment(text: str, *, missing: list[str] | None = None) -> PaymentInpu
         reverse=True,
     ):
         amount_text = (
-            f"{amount_text[: reference.start()]} {amount_text[reference.end() :]}"
+            amount_text[: reference.start()]
+            + " " * len(reference[0])
+            + amount_text[reference.end() :]
         )
-    result.amount = parse_amount(amount_text)
-    if result.amount is not None and re.search(r"\b(?:больше|меньше)\b", command):
-        result.amount_delta = -result.amount if "меньше" in command else result.amount
+    if chain:
+        amount_text = amount_text[chain.start("draft") :]
+    result.amount = parse_amount(amount_text, allow_leading=chain is not None)
+    if result.amount is not None and re.search(r"\b(?:больше|меньше)\b", draft_text):
+        result.amount_delta = (
+            -result.amount if "меньше" in draft_text else result.amount
+        )
         result.amount = None
     accounts = re.findall(rf"\b{IBAN}\b", command.upper())
     if len(accounts) == 1:
@@ -228,7 +252,7 @@ def parse_payment(text: str, *, missing: list[str] | None = None) -> PaymentInpu
         result.purpose = text.strip()
     try:
         result.date_from, result.date_to = _period(
-            command, datetime.now(timezone(timedelta(hours=3))).date()
+            search_text, datetime.now(timezone(timedelta(hours=3))).date()
         )
     except ValueError:
         result.invalid_period = True
