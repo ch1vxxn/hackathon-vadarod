@@ -68,7 +68,15 @@ async function copyMessage() {
   clipboardTimer = setTimeout(() => (clipboard.value = undefined), 2200)
 }
 onBeforeUnmount(() => clearTimeout(clipboardTimer))
-const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' })
+const clock = new Intl.DateTimeFormat('ru-RU', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+const messageTime = computed(() => {
+  const date = new Date(props.sentAt ?? '')
+  return Number.isNaN(date.getTime()) ? null : clock.format(date)
+})
 const root = ref<HTMLElement>()
 useEntrance(root)
 const active = computed(() =>
@@ -89,7 +97,11 @@ const active = computed(() =>
       :can-choose="canChoose && !busy"
       @choose="emit('edit', $event)"
     /><ErrorCard v-else-if="m.kind === 'error'" :text="m.text" />
-    <p v-else :class="{ 'message-bubble': m.role === 'user' }">{{ m.text }}</p>
+    <p
+      v-else-if="m.kind !== 'explanation' || !m.data.steps.length"
+      class="message-text"
+      :class="{ 'message-bubble': m.role === 'user' }"
+    >{{ m.text }}</p>
     <DraftCard v-if="m.kind === 'draft'" :data="active ?? m.data" /><ForecastCard
       v-if="m.kind === 'forecast'"
       :data="m.data"
@@ -102,7 +114,13 @@ const active = computed(() =>
       v-if="m.kind === 'search_result'"
       :data="m.data"
     />
-    <div v-if="m.actions.length" class="actions">
+    <div
+      v-if="
+        (active && (m.actions.includes('confirm') || m.actions.includes('cancel'))) ||
+        m.actions.includes('retry')
+      "
+      class="actions"
+    >
       <template v-if="active"
         ><button
           v-if="m.actions.includes('confirm')"
@@ -118,25 +136,11 @@ const active = computed(() =>
         >
           Отменить
         </button></template
-      ><button
-        v-if="m.actions.includes('explain')"
-        :disabled="busy"
-        :aria-expanded="Boolean(explanation)"
-        @click="emit('explain', m.traceId)"
-      >
-        Почему?</button
       ><button v-if="m.actions.includes('retry')" :disabled="busy" @click="emit('retry')">
         Повторить запрос
       </button>
     </div>
-    <template v-if="explanation">
-      <p>{{ explanation.text }}</p>
-      <ExplanationCard :data="explanation.data" :trace="explanation.traceId" />
-    </template>
     <footer class="message-meta">
-      <time v-if="m.role === 'user' && sentAt" :datetime="sentAt">{{
-        clock.format(new Date(sentAt))
-      }}</time>
       <button
         type="button"
         aria-label="Копировать сообщение"
@@ -174,11 +178,35 @@ const active = computed(() =>
         >
           <ThumbsDown :size="15" />
         </button>
+        <button
+          v-if="m.actions.includes('explain')"
+          type="button"
+          class="explain-action"
+          :disabled="busy"
+          :aria-expanded="Boolean(explanation)"
+          @click="emit('explain', m.traceId)"
+        >
+          Почему?
+        </button>
       </template>
+      <time v-if="messageTime" :datetime="sentAt">{{ messageTime }}</time>
+      <span v-else class="message-time" title="Время недоступно" aria-label="Время недоступно"
+        >—</span
+      >
       <span v-if="clipboard" :class="{ 'sr-only': clipboard === 'copied' }" role="status">{{
         clipboard === 'copied' ? 'Скопировано' : 'Не удалось скопировать'
       }}</span>
     </footer>
+    <Transition name="explanation-reveal">
+      <div v-if="explanation" class="explanation-reveal">
+        <div class="explanation-content">
+          <div class="message-explanation">
+            <p v-if="!explanation.data.steps.length">{{ explanation.text }}</p>
+            <ExplanationCard :data="explanation.data" :trace="explanation.traceId" />
+          </div>
+        </div>
+      </div>
+    </Transition>
   </article>
 </template>
 
@@ -186,7 +214,8 @@ const active = computed(() =>
 .message-bubble {
   padding: 11px 18px;
   background: var(--mint);
-  border-radius: 18px 18px 4px 18px;
+  border: 1px solid var(--line);
+  border-radius: 18px 18px 6px 18px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -202,16 +231,56 @@ const active = computed(() =>
 .mine .message-meta {
   justify-content: flex-end;
 }
-.message-meta time {
-  margin-inline-end: 5px;
+.message-meta time,
+.message-time {
+  margin-inline-start: 6px;
   font-variant-numeric: tabular-nums;
 }
 .message-meta button {
   display: inline-grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  min-width: 34px;
+  min-height: 34px;
   border-radius: 8px;
+}
+.message-meta .explain-action {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding-inline: 8px;
+}
+.message-meta button[aria-expanded='true'] {
+  background: var(--mint);
+}
+.message-explanation {
+  border-inline-start: 2px solid var(--line);
+  padding-inline-start: 12px;
+  margin-top: 8px;
+}
+.explanation-reveal {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+.explanation-content {
+  min-height: 0;
+  overflow: clip;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .explanation-reveal-enter-active,
+  .explanation-reveal-leave-active {
+    transition: grid-template-rows 230ms ease, opacity 180ms ease;
+  }
+  .explanation-reveal-enter-from,
+  .explanation-reveal-leave-to {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+@media (pointer: coarse) {
+  .message-meta button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 .message-meta button:hover,
 .message-meta button[aria-pressed='true'] {

@@ -401,8 +401,21 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await input.fill('')
 
     const explain = page.getByRole('button', { name: 'Почему?', exact: true }).last()
+    const toolbar = explain.locator('..')
+    assert.deepEqual(
+      await toolbar
+        .getByRole('button')
+        .evaluateAll((buttons) =>
+          buttons.map((button) => button.getAttribute('aria-label') || button.textContent.trim()),
+        ),
+      ['Копировать сообщение', 'Поставить лайк', 'Поставить дизлайк', 'Почему?'],
+    )
+    const timestamp = await toolbar.locator('time').innerText()
+    assert.match(timestamp, /^\d{2}:\d{2}$/)
+    await page.reload()
+    assert.equal(await toolbar.locator('time').innerText(), timestamp)
     await explain.click()
-    await page.getByText(explanation.text, { exact: true }).waitFor()
+    await page.getByText(explanation.data.steps[0], { exact: true }).waitFor()
     assert.equal(await explain.getAttribute('aria-expanded'), 'true')
     assert.deepEqual(explanationCalls, [lastDraft.traceId])
     await explain.click()
@@ -479,7 +492,7 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await page.getByText(/Для части выводов недостаточно/).waitFor()
     assert.equal(await page.getByText(unsupported, { exact: true }).count(), 0)
     assert.equal(await page.getByText(legal.claims[0].text, { exact: true }).count(), 2)
-    await sendReply('Почему ты так решил?', 'explanation', explanation.data, explanation.text)
+    await sendReply('Почему ты так решил?', 'explanation', explanation.data, explanation.data.steps[0])
     await sendReply('Привет', 'assistant_text', {}, 'Здравствуйте!')
     const anotherDraft = { ...original, draftId: randomUUID() }
     nextReply = {

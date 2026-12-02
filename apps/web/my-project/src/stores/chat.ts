@@ -42,6 +42,11 @@ export const useChat = defineStore('chat', () => {
   const inputMode = ref<InputMode>(readComposer(current.value).mode)
   const messages = computed(() => conversation.value?.messages ?? [])
   const sentTimes = ref(cached<Record<string, string>>('sentTimes', {}))
+  function rememberTime(message: Message, time = new Date().toISOString()) {
+    if (sentTimes.value[message.messageId]) return
+    sentTimes.value[message.messageId] = time
+    localStorage.setItem(scope + 'sentTimes', JSON.stringify(sentTimes.value))
+  }
   const voiceMessages = ref(cached<Record<string, boolean>>('voiceMessages', {}))
   const staleVersions = ref(cached<Record<string, number>>('staleVersions', {}))
   const activeDraftMessage = computed(() => {
@@ -183,6 +188,7 @@ export const useChat = defineStore('chat', () => {
         let reply: Message
         try {
           reply = await api.send(current.value, attempt.id, text, inputMode, attempt.draftRef)
+          rememberTime(reply)
         } catch (error) {
           if (error instanceof ApiError && error.status === 409) {
             localStorage.removeItem(scope + key)
@@ -201,8 +207,7 @@ export const useChat = defineStore('chat', () => {
             (message.traceId === reply.traceId || message.messageId === attempt.id),
         )
         if (userMessage && attempt.sentAt) {
-          sentTimes.value[userMessage.messageId] = attempt.sentAt
-          localStorage.setItem(scope + 'sentTimes', JSON.stringify(sentTimes.value))
+          rememberTime(userMessage, attempt.sentAt)
         }
         if (userMessage) {
           voiceMessages.value[userMessage.messageId] = inputMode === 'voice'
@@ -241,6 +246,7 @@ export const useChat = defineStore('chat', () => {
       localStorage.setItem(scope + key, JSON.stringify({ id, decision }))
       try {
         const reply = await api.decide(draft.draftId, id, draft.version, decision)
+        rememberTime(reply)
         if (reply.kind === 'payment_status' && reply.data.status === 'processing') {
           await reload()
           return
@@ -330,6 +336,7 @@ export const useChat = defineStore('chat', () => {
         const reply = await (
           await client()
         ).decide(draftId, original.id, version, original.decision)
+        rememberTime(reply)
         await reload()
         if (reply.kind === 'payment_status' && reply.data.status !== 'processing')
           localStorage.removeItem(scope + key)

@@ -464,29 +464,36 @@ nav a.router-link-active {
   margin-top: auto;
 }
 .composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
   border: 1px solid var(--line);
   background: var(--surface);
   border-radius: 21px;
   box-shadow: var(--shadow);
-  padding: 16px 15px 9px;
+  padding: 8px 10px 8px 14px;
 }
 .composer:focus-within {
   border-color: #78b995;
 }
 .composer textarea {
   display: block;
-  resize: vertical;
-  min-height: 28px;
+  resize: none;
+  field-sizing: content;
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
   max-height: 100px;
   width: 100%;
   border: 0;
   outline: 0;
   background: transparent;
-  padding: 0 5px;
+  padding: 9px 0;
   font-size: 16px;
 }
 .composer-tools {
-  justify-content: space-between;
+  flex: none;
+  gap: 4px;
   color: var(--muted);
 }
 .composer-tools > div {
@@ -515,16 +522,21 @@ nav a.router-link-active {
 }
 .transcript {
   overflow: auto;
+  scrollbar-width: none;
   flex: 1;
   min-height: 100px;
   padding: 3px 6px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 24px;
+}
+.transcript::-webkit-scrollbar {
+  display: none;
 }
 .response {
   width: min(100%, 740px);
   align-self: flex-start;
+  overflow-wrap: anywhere;
 }
 .response.mine {
   width: fit-content;
@@ -539,6 +551,13 @@ nav a.router-link-active {
 }
 .response.mine p {
   margin: 0;
+}
+.response .message-text {
+  line-height: 1.6;
+}
+.response .details {
+  border-radius: 16px;
+  padding: clamp(12px, 2.2vw, 20px);
 }
 .details,
 .empty-panel {
