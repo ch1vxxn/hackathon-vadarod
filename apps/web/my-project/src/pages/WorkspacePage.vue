@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Files,
@@ -8,6 +8,7 @@ import {
   Pencil,
   UserRound,
 } from 'lucide-vue-next'
+import { demo, readBankDocuments } from '../api/client'
 import { useChat } from '../stores/chat'
 import DraftCard from '../components/cards/DraftCard.vue'
 import SearchCard from '../components/cards/SearchCard.vue'
@@ -24,6 +25,47 @@ const docs = computed(() =>
       JSON.stringify(m).toLowerCase().includes(query.value.toLowerCase()),
   ),
 )
+const pageSize = 20
+const bankDocuments = ref<Awaited<ReturnType<typeof readBankDocuments>>>([])
+const loading = ref(false)
+const loadError = ref('')
+const offset = ref(0)
+const hasMore = ref(false)
+const visibleDocuments = computed(() => {
+  const term = query.value.trim().toLowerCase()
+  return bankDocuments.value.filter((document) =>
+    [String(document.id), document.status.name, ...document.attributes.map((item) => item.value)]
+      .some((value) => value?.toLowerCase().includes(term)),
+  )
+})
+
+function field(document: (typeof bankDocuments.value)[number], name: string) {
+  return document.attributes.find((item) => item.enumName === name)?.value
+}
+
+async function loadDocuments(append = false) {
+  if (loading.value) return
+  loading.value = true
+  loadError.value = ''
+  try {
+    const start = append ? offset.value : 0
+    const page = await readBankDocuments(start, pageSize)
+    const existing = append ? bankDocuments.value : []
+    const known = new Set(existing.map((document) => document.id))
+    bankDocuments.value = [...existing, ...page.filter((document) => !known.has(document.id))]
+    offset.value = start + page.length
+    hasMore.value = page.length === pageSize
+  } catch (error) {
+    loadError.value = error instanceof Error ? error.message : 'Документы недоступны.'
+  } finally {
+    loading.value = false
+  }
+}
+
+watch(() => route.name, (name) => {
+  if (name === 'documents' && !demo) void loadDocuments()
+}, { immediate: true })
+
 const profileFields = [
   { key: 'name', label: 'Название', type: 'text' },
   { key: 'industry', label: 'Сфера деятельности', type: 'text' },
@@ -68,9 +110,30 @@ function ask(text: string) {
       <label class="search" data-page-reveal
         ><Search :size="18" /><input
           v-model="query"
-          placeholder="Поиск по документам диалога"
-          aria-label="Поиск документов" /></label
-      ><template v-for="m in docs" :key="m.messageId"
+          placeholder="Поиск по документам"
+          aria-label="Поиск документов" /></label>
+      <template v-if="!demo">
+        <p v-if="loading" role="status">Загружаем документы…</p>
+        <section v-if="loadError" class="empty-panel" role="alert">
+          <p>{{ loadError }}</p>
+          <button type="button" @click="loadDocuments()">Повторить</button>
+        </section>
+        <article v-for="document in visibleDocuments" :key="document.id" class="details bank-document">
+          <h2>{{ field(document, 'COMMON_COLUMNS_CONTRAGENT') || 'Документ № ' + document.id }}</h2>
+          <p>{{ field(document, 'PAYMENT_PURPOSE') }}</p>
+          <p>№ {{ document.id }} · {{ document.status.name }}<span v-if="field(document, 'COMMON_COLUMNS_DOC_DATE')">
+            · {{ field(document, 'COMMON_COLUMNS_DOC_DATE') }}</span></p>
+          <strong v-if="field(document, 'COMMON_COLUMNS_AMOUNT')">{{ field(document, 'COMMON_COLUMNS_AMOUNT') }}
+            {{ field(document, 'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE') === '933' ? 'BYN' : field(document, 'COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE') }}</strong>
+        </article>
+        <section v-if="!loading && !loadError && !visibleDocuments.length" class="empty-panel">
+          <Files />
+          <h2>{{ query ? 'Совпадений нет среди загруженных документов' : 'Документов пока нет' }}</h2>
+        </section>
+        <button v-if="hasMore" type="button" class="profile-edit" :disabled="loading" @click="loadDocuments(true)">Показать ещё</button>
+      </template>
+      <template v-else>
+      <template v-for="m in docs" :key="m.messageId"
         ><DraftCard v-if="m.kind === 'draft'" :data="m.data" /><SearchCard
           v-if="m.kind === 'search_result'"
           :data="m.data" /><StatusCard v-if="m.kind === 'payment_status'" :data="m.data"
@@ -86,8 +149,9 @@ function ask(text: string) {
           }}
         </p>
         <button v-if="!query" @click="ask('Найди последнюю оплату Альфе')">Найти платёж</button>
-      </section></template
-    >
+      </section>
+      </template>
+    </template>
     <template v-else>
       <h1 data-page-reveal>Настройки</h1>
       <div class="profile-tab"><UserRound :size="16" /> Профиль</div>
@@ -122,6 +186,15 @@ function ask(text: string) {
 </template>
 
 <style scoped>
+.bank-document {
+  margin: 12px 0;
+  display: grid;
+  gap: 5px;
+}
+.bank-document p {
+  overflow-wrap: anywhere;
+}
+
 .profile-tab {
   display: inline-flex;
   align-items: center;

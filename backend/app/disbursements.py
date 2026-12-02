@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bank_gateway import BankGateway, BankReadError
@@ -11,7 +11,7 @@ from app.conversation_schemas import DraftDetails, Message
 from app.models import Client, Conversation, Document, PaymentDraft
 from app.payment_input import IBAN, parse_payment
 from app.payment_workflow import CENT, PENDING, active_draft, draft_view
-from app.schemas import DemoDisbursements, FixtureClient
+from app.schemas import DemoDisbursements, DemoSalary, FixtureClient
 
 Operation = Literal["payroll", "personal", "tax"]
 REGISTER_ATTRIBUTE = "BUBI_PAYROLL_REGISTER"
@@ -43,16 +43,40 @@ def demo_configuration(client: Client | None) -> DemoDisbursements | None:
     )
 
 
-async def payroll_paid(session: AsyncSession, owner: int, period: str) -> bool:
+def payroll_recipients(config: DemoDisbursements, register: str) -> list[DemoSalary]:
+    if register == config.payroll_period:
+        return config.payroll
+    return [
+        employee
+        for employee in config.payroll
+        if register == f"{config.payroll_period}:{employee.iban}"
+    ]
+
+
+async def payroll_paid(
+    session: AsyncSession, owner: int, register: str, accounts: list[str] | None = None
+) -> bool:
+    period, _, employee = register.partition(":")
+    registers = (
+        [period, register]
+        if employee
+        else [period, *(f"{period}:{iban}" for iban in accounts or [])]
+    )
+    match = or_(
+        *(
+            Document.payload["attributes"].contains(
+                [{"enumName": REGISTER_ATTRIBUTE, "value": key}]
+            )
+            for key in dict.fromkeys(registers)
+        )
+    )
     return (
         await session.scalar(
             select(Document.id)
             .where(
                 Document.client_id == owner,
                 Document.status_id == 17041,
-                Document.payload["attributes"].contains(
-                    [{"enumName": REGISTER_ATTRIBUTE, "value": period}]
-                ),
+                match,
             )
             .limit(1)
         )
@@ -60,11 +84,9 @@ async def payroll_paid(session: AsyncSession, owner: int, period: str) -> bool:
     )
 
 
-def payroll_purpose(config: DemoDisbursements) -> str:
+def payroll_purpose(config: DemoDisbursements, employees: list[DemoSalary]) -> str:
     lines = [f"Зарплата за {config.payroll_period} (тестовая ведомость)."]
-    lines.extend(
-        f"{row.name}: {row.amount:.2f} BYN, {row.iban}." for row in config.payroll
-    )
+    lines.extend(f"{row.name}: {row.amount:.2f} BYN, {row.iban}." for row in employees)
     return " ".join(lines)
 
 
@@ -88,7 +110,12 @@ async def disbursement_reply(
 
     previous = conversation.payment_context or {}
     pending = previous.get("disbursement")
-    request = parse_payment(text)
+    choosing = pending == "payroll" and previous.get("register") is None
+    choice = re.fullmatch(r"(?:сотрудник\s+)?([1-9]\d*)|всем(?: сотрудникам)?", command)
+    request = parse_payment(
+        text if not (choosing and choice) else "",
+        missing=["payerAccount"] if pending in {"payroll", "personal"} else None,
+    )
     selected = request.account_position is not None
     if (
         explicit is None
@@ -113,7 +140,12 @@ async def disbursement_reply(
         or (
             pending
             and not request.intent
-            and (request.amount is not None or selected or request.iban)
+            and (
+                request.amount is not None
+                or selected
+                or request.iban
+                or (choosing and choice)
+            )
         )
     ):
         if request.intent in {"draft", "search", "search_then_draft"}:
@@ -193,6 +225,8 @@ async def disbursement_reply(
         supplied.discard(tax.iban)
     if len(supplied) > 1:
         return reply("Укажите один расчётный счёт списания.", missing=["payerAccount"])
+    register = retained.get("register")
+    employees: list[DemoSalary] = []
     try:
         accounts = (await bank.profile()).accounts
         if supplied:
@@ -226,17 +260,67 @@ async def disbursement_reply(
                     f"В демо доступна ведомость только за {config.payroll_period}.",
                     code="PAYROLL_PERIOD_UNAVAILABLE",
                 )
-            expected = sum((row.amount for row in config.payroll), Decimal(0))
+            if await payroll_paid(
+                session, conversation.owner_id, config.payroll_period
+            ):
+                return reply(
+                    "Эта зарплатная ведомость уже выплачена.",
+                    code="PAYROLL_ALREADY_PAID",
+                )
+            if edit and card:
+                register = card.payrollRegisterId
+            if register is None and choosing and choice:
+                if choice[1] is None:
+                    register = config.payroll_period
+                elif len(choice[1]) <= 3 and 1 <= int(choice[1]) <= len(config.payroll):
+                    employee = config.payroll[int(choice[1]) - 1]
+                    register = f"{config.payroll_period}:{employee.iban}"
+            if not isinstance(register, str):
+                conversation.payment_context = {
+                    "disbursement": operation,
+                    "intent": "draft",
+                    "payer": payer,
+                    "amount": str(amount) if amount is not None else None,
+                }
+                options = [
+                    {
+                        "label": f"{row.name} · {row.amount:.2f} BYN",
+                        "value": f"Сотрудник {i}",
+                    }
+                    for i, row in enumerate(config.payroll, 1)
+                ]
+                options.append(
+                    {"label": "Всем сотрудникам", "value": "Всем сотрудникам"}
+                )
+                names = "\n".join(
+                    f"{i}. {item['label']}" for i, item in enumerate(options[:-1], 1)
+                )
+                message = reply(
+                    f"Кому выплатить зарплату?\n{names}\nВведите номер сотрудника или «Всем сотрудникам».",
+                    missing=["employee"],
+                )
+                message.data["payrollOptions"] = options
+                return message
+            employees = payroll_recipients(config, register)
+            if not employees:
+                return reply(
+                    "Сотрудник недоступен. Начните новый запрос на выплату.",
+                    code="PAYROLL_CHANGED",
+                )
+            expected = sum((row.amount for row in employees), Decimal(0))
             if amount is not None and amount != expected:
                 return reply(
                     f"В тестовой ведомости за {config.payroll_period} сумма {expected:.2f} BYN. Изменение ведомости в чате недоступно.",
                     code="PAYROLL_AMOUNT_MISMATCH",
                 )
             if await payroll_paid(
-                session, conversation.owner_id, config.payroll_period
+                session,
+                conversation.owner_id,
+                register,
+                [row.iban for row in employees],
             ):
                 return reply(
-                    "Эта зарплатная ведомость уже выплачена.",
+                    "За этот период уже есть выплата по выбранной ведомости. Выберите сотрудника, которому ещё не выплачивали.",
                     code="PAYROLL_ALREADY_PAID",
                 )
             amount = expected
@@ -245,6 +329,7 @@ async def disbursement_reply(
             "disbursement": operation,
             "intent": "draft",
             "payer": payer,
+            "register": register,
             "amount": str(amount) if amount is not None else None,
         }
         if amount is None or not CENT <= amount < Decimal(10**13):
@@ -281,8 +366,8 @@ async def disbursement_reply(
             f"Подготовил уплату подоходного налога на {amount:.2f} BYN в симуляторе."
         )
     elif payroll:
-        purpose = payroll_purpose(config)
-        title = f"Ведомость за {config.payroll_period}, сотрудников: {len(config.payroll)}. К выплате {amount:.2f} BYN."
+        purpose = payroll_purpose(config, employees)
+        title = f"Ведомость за {config.payroll_period}, сотрудников: {len(employees)}. К выплате {amount:.2f} BYN."
     else:
         purpose = "Перевод ИП на подтверждённый личный счёт"
         title = f"Подготовил перевод {amount:.2f} BYN на личный счёт ИП."
@@ -290,14 +375,18 @@ async def disbursement_reply(
         amount=amount.quantize(CENT),
         currency="BYN",
         payerAccount=payer,
-        recipientName="Зарплатная ведомость" if payroll else recipient.name,
+        recipientName=(
+            employees[0].name if len(employees) == 1 else "Зарплатная ведомость"
+        )
+        if payroll
+        else recipient.name,
         recipientAccount=config.payroll_iban if payroll else recipient.iban,
         recipientUnp=tax.unp if tax else str(client.profile["unp"]),
         recipientBic=tax.bic if tax else str(client.profile["branch"]["bic"]),
         purpose=purpose,
         availableBalance=balance.balance,
         operation=operation,
-        payrollRegisterId=config.payroll_period if payroll else None,
+        payrollRegisterId=register if payroll else None,
     )
     payload = details.model_dump(mode="json")
     if edit and active is not None:

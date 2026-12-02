@@ -11,7 +11,12 @@ from app.audit import event
 from app.bank_gateway import BankGateway
 from app.bank_payments import STEPS, PaymentCreated, approval_signature, step_payload
 from app.conversation_schemas import DraftDecision, Message, SendMessage
-from app.disbursements import demo_configuration, payroll_paid, payroll_purpose
+from app.disbursements import (
+    demo_configuration,
+    payroll_paid,
+    payroll_purpose,
+    payroll_recipients,
+)
 from app.errors import ApiError
 from app.models import (
     Account,
@@ -280,18 +285,20 @@ async def _record(
                     )
                 credits = {tax.iban: str(card.amount)}
             else:
-                credits = {row.iban: str(row.amount) for row in config.payroll}
+                register = card.payrollRegisterId or ""
+                employees = payroll_recipients(config, register)
+                credits = {row.iban: str(row.amount) for row in employees}
                 if (
-                    card.payrollRegisterId != config.payroll_period
+                    not employees
                     or card.recipientAccount != config.payroll_iban
-                    or card.purpose != payroll_purpose(config)
-                    or len(credits) != len(config.payroll)
-                    or card.amount != sum(row.amount for row in config.payroll)
+                    or card.purpose != payroll_purpose(config, employees)
+                    or len(credits) != len(employees)
+                    or card.amount != sum(row.amount for row in employees)
                 ):
                     raise ApiError(
                         409, "PAYROLL_CHANGED", "Зарплатная ведомость изменилась."
                     )
-                if await payroll_paid(session, draft.owner_id, config.payroll_period):
+                if await payroll_paid(session, draft.owner_id, register, list(credits)):
                     raise ApiError(
                         409, "PAYROLL_ALREADY_PAID", "Эта ведомость уже выплачена."
                     )

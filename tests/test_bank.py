@@ -188,7 +188,7 @@ async def test_reset_restores_fixture_and_seed_preserves_state(
                 LOW_BALANCE_CLIENT,
             ]
             for model, expected in (
-                (Account, 25),
+                (Account, 26),
                 (Counterparty, 24),
                 (ClientCounterparty, 22),
                 (Document, 48),
@@ -197,7 +197,7 @@ async def test_reset_restores_fixture_and_seed_preserves_state(
                     await session.scalar(select(func.count()).select_from(model))
                     == expected
                 )
-            assert await session.scalar(select(func.count(Account.balance))) == 24
+            assert await session.scalar(select(func.count(Account.balance))) == 25
             await session.execute(
                 update(Account)
                 .where(Account.client_id == DEMO, Account.iban == SHARED_ACCOUNT)
@@ -213,3 +213,25 @@ async def test_reset_restores_fixture_and_seed_preserves_state(
         ] == "24950.00"
     finally:
         await engine.dispose()
+
+
+async def test_workspace_documents_follow_the_demo_session(
+    client: AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
+    route = "/bubi/v1/documents"
+    assert (await client.get(route)).status_code == 401
+    all_ids = []
+    for owner in (DEMO, LOW_BALANCE_CLIENT):
+        auth = headers(owner)
+        first = await client.get(route, params={"limit": 4}, headers=auth)
+        second = await client.get(route, params={"limit": 4, "offset": 4}, headers=auth)
+        bank = await client.get(
+            f"/api/v1/clients/{owner}/documents", params={"limit": 4}, headers=auth
+        )
+        assert first.status_code == second.status_code == bank.status_code == 200
+        assert first.json() == bank.json()
+        first_ids = {row["id"] for row in first.json()}
+        assert len(first_ids) == 4
+        assert first_ids.isdisjoint(row["id"] for row in second.json())
+        all_ids.append(first_ids)
+    assert all_ids[0].isdisjoint(all_ids[1])

@@ -5,13 +5,19 @@ defineProps<{ text: string; data: Message<'clarification'>['data']; canChoose?: 
 defineEmits<{ choose: [text: string] }>()
 </script>
 <template>
-  <p class="question">{{ text }}</p>
+  <p class="question">{{ data.payrollOptions?.length ? text.split('\n')[0] : text }}</p>
   <section
-    v-if="data.accounts?.length || data.candidates?.length || data.items?.length"
+    v-if="data.accounts?.length || data.candidates?.length || data.items?.length || data.payrollOptions?.length"
     class="details"
     aria-label="Варианты для уточнения"
   >
     <ul class="choices">
+      <li v-for="option in data.payrollOptions" :key="option.value">
+        <button v-if="canChoose" type="button" @click="$emit('choose', option.value)">
+          {{ option.label }}
+        </button>
+        <span v-else>{{ option.label }}</span>
+      </li>
       <li v-for="account in data.accounts" :key="account">
         <button v-if="canChoose" type="button" @click="$emit('choose', account)">
           {{ account }}

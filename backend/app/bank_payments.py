@@ -269,7 +269,7 @@ async def _sign(
     if not 0 < details.amount <= account.balance:
         return 17042
     if card.payrollRegisterId is not None and await payroll_paid(
-        session, owner, card.payrollRegisterId
+        session, owner, card.payrollRegisterId, list(credits)
     ):
         return 17042
     for iban, amount in credits.items():

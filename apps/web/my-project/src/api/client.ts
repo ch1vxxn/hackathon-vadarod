@@ -400,6 +400,34 @@ const live: Adapter = {
     return value
   },
 }
+export interface BankDocument {
+  id: number
+  status: { name: string }
+  attributes: { enumName: string; value: string | null }[]
+}
+
+function isBankDocument(value: unknown): value is BankDocument {
+  return (
+    object(value) &&
+    integer(value.id) &&
+    object(value.status) &&
+    nonEmpty(value.status.name) &&
+    arrayOf(value.attributes, (item): item is BankDocument['attributes'][number] =>
+      object(item) && nonEmpty(item.enumName) && nullable(item.value, string),
+    )
+  )
+}
+
+export async function readBankDocuments(offset: number, limit: number): Promise<BankDocument[]> {
+  const value = await request(
+    '/documents?' + new URLSearchParams({ offset: String(offset), limit: String(limit) }),
+    undefined,
+    'Документы недоступны. Повторите запрос.',
+  )
+  if (!arrayOf(value, isBankDocument)) invalidResponse()
+  return value
+}
+
 export async function client(): Promise<Adapter> {
   return demo ? (await import('./mock')).adapter : live
 }
