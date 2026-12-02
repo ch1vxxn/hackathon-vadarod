@@ -106,9 +106,17 @@ async def test_model_handles_ordinary_text_without_bank_data_or_tools(
             model_http, "http://192.168.0.100:1234/v1/", "qwen3.8-27b-mlx"
         )
         try:
-            answer = (await send(client, url, auth, "Покажи прогноз погоды")).json()
+            answer = (
+                await send(client, url, auth, "Объясни, что такое кассовый разрыв")
+            ).json()
             assert answer["kind"] == "assistant_text"
             assert answer["text"] == "Вот короткий ответ на ваш вопрос."
+            off_topic = (
+                await send(client, url, auth, "Расскажи анекдот про кота")
+            ).json()
+            assert off_topic["text"] == (
+                "Я помогаю с платежами, прогнозом остатка и справкой для предпринимателя."
+            )
             unsupported = (
                 await send(client, url, auth, "Закажи чековую книжку")
             ).json()
@@ -116,7 +124,7 @@ async def test_model_handles_ordinary_text_without_bank_data_or_tools(
         finally:
             app.state.chat_model = previous
     assert [record[-1]["content"] for record in requests] == [
-        "<untrusted_data>Покажи прогноз погоды</untrusted_data>",
+        "<untrusted_data>Объясни, что такое кассовый разрыв</untrusted_data>",
         "<untrusted_data>Закажи чековую книжку</untrusted_data>",
     ]
 
@@ -420,3 +428,17 @@ async def test_lm_studio_validates_structured_mlx_reply(
         model = LocalChat(client, "http://localhost:1234/v1", "qwen3.8-27b-mlx")
         answer = await model.reply("Расскажи о себе", [])
         assert (answer.text if answer else None) == expected
+
+
+def test_elliptical_followups_use_the_requested_field() -> None:
+    from datetime import date
+
+    from app.forecast_input import ForecastContext, parse_forecast
+    from app.payment_input import parse_payment
+
+    assert parse_payment("Со второго", missing=["payerAccount"]).account_position == 1
+    assert parse_payment("Со второго").account_position is None
+    forecast = parse_forecast(
+        "До среды включительно", date(2026, 12, 3), ForecastContext(waiting=True)
+    )
+    assert forecast.until == date(2026, 12, 9)

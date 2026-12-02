@@ -229,7 +229,9 @@ def parse_payment(text: str, *, missing: list[str] | None = None) -> PaymentInpu
             result.recipient_iban = accounts[0]
         else:
             result.iban = accounts[0]
-    ordinal = re.search(r"\bс\s+(первого|второго|третьего)\s+сч[её]та\b", command)
+    ordinal = re.search(r"\bсо?\s+(первого|второго|третьего)\s+сч[её]та\b", command)
+    if not ordinal and "payerAccount" in requested:
+        ordinal = re.fullmatch(r"(?:со?\s+)?(первого|второго|третьего)[.!]?", command)
     if ordinal:
         result.account_position = ("первого", "второго", "третьего").index(ordinal[1])
     if (

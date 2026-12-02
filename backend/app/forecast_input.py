@@ -44,8 +44,19 @@ _DAY = (
     rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}\.\d{{1,2}}\.\d{{4}}"
     rf"|\d{{1,2}}\s+(?:{'|'.join(_MONTHS)})(?:\s+\d{{4}})?|сегодня|завтра)"
 )
+_WEEKDAYS = (
+    "понедельника",
+    "вторника",
+    "среды",
+    "четверга",
+    "пятницы",
+    "субботы",
+    "воскресенья",
+)
 _SHORT_DAY = r"\d{1,2}\.\d{1,2}"
-_HORIZON = re.compile(rf"\b(?:до|по)\s+(?P<date>{_DAY}|{_SHORT_DAY}|конца\s+месяца)\b")
+_HORIZON = re.compile(
+    rf"\b(?:до|по)\s+(?P<date>{_DAY}|{_SHORT_DAY}|{'|'.join(_WEEKDAYS)}|конца\s+месяца)\b"
+)
 _EXPENSE = re.compile(
     r"\b(?:(?P<rent>аренд\w*)|(?P<tax>налог\w*)|(?P<payroll>зарплат\w*)"
     r"|(?P<income>поступлен\w*|выручк\w*)|(?P<other>расход\w*|обязательств\w*)"
@@ -100,6 +111,8 @@ def now_minsk() -> datetime:
 
 
 def _date(text: str, today: date) -> date:
+    if text in _WEEKDAYS:
+        return today + timedelta(days=(_WEEKDAYS.index(text) - today.weekday()) % 7)
     if text == "сегодня":
         return today
     if text == "завтра":
@@ -177,7 +190,7 @@ def parse_forecast(text: str, today: date, context: ForecastContext) -> Forecast
                 or re.search(r"\b(сегодня|завтра)\b", heading)
             )
             if day:
-                result.until = _date(day[1], today)
+                result.until = _date(day[1] if day.lastindex else day[0], today)
 
         labels = list(_EXPENSE.finditer(command))
         for index, label in enumerate(labels):
