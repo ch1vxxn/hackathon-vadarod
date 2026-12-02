@@ -70,11 +70,18 @@ async def test_model_handles_ordinary_text_without_bank_data_or_tools(
     requests: list[list[dict[str, str]]] = []
 
     def reply(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/chat"
+        assert request.url.path == "/v1/chat/completions"
         assert "authorization" not in request.headers
         body = json.loads(request.content)
         assert "tools" not in body
-        assert body["format"]["properties"]["category"]["enum"]
+        assert body["model"] == "qwen3.8-27b-mlx"
+        assert body["stream"] is False
+        response_format = body["response_format"]
+        assert response_format["type"] == "json_schema"
+        assert response_format["json_schema"]["strict"] is True
+        schema = response_format["json_schema"]["schema"]
+        assert schema["properties"]["category"]["enum"]
+        assert schema["additionalProperties"] is False
         messages = body["messages"]
         assert [item["role"] for item in messages[:3]] == [
             "system",
@@ -91,11 +98,15 @@ async def test_model_handles_ordinary_text_without_bank_data_or_tools(
             if "чековую книжку" in content
             else {"category": "chat", "text": "Вот короткий ответ на ваш вопрос."}
         )
-        return httpx.Response(200, json={"message": {"content": json.dumps(result)}})
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": json.dumps(result)}}]}
+        )
 
     previous = app.state.chat_model
     async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as model_http:
-        app.state.chat_model = LocalChat(model_http, "http://127.0.0.1:11434", "test")
+        app.state.chat_model = LocalChat(
+            model_http, "http://192.168.0.100:1234/v1/", "qwen3.8-27b-mlx"
+        )
         try:
             answer = (await send(client, url, auth, "Покажи прогноз погоды")).json()
             assert answer["kind"] == "assistant_text"
@@ -117,7 +128,64 @@ async def test_local_chat_endpoint_rejects_cloud_config() -> None:
         with pytest.raises(ValueError, match="локальный"):
             LocalChat(client, "https://ollama.com", "qwen2.5:1.5b")
         with pytest.raises(ValueError, match="локальной"):
-            LocalChat(client, "http://localhost:11434", "model:cloud")
+            LocalChat(client, "http://localhost:1234/v1", "model:cloud")
+
+
+async def test_lm_studio_empty_choices_fall_back() -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/chat/completions"
+        return httpx.Response(200, json={"choices": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        model = LocalChat(client, "http://localhost:1234", "qwen3.8-27b-mlx")
+        assert await model.reply("Расскажи о себе", []) is None
+
+
+async def test_lm_studio_sends_configured_bearer_token() -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer test-model-token"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"category":"chat","text":"OK"}'}}]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        model = LocalChat(
+            client,
+            "http://localhost:1234/v1",
+            "qwen3.8-27b-mlx",
+            api_key="test-model-token",
+        )
+        answer = await model.reply("Расскажи о себе", [])
+        assert answer is not None and answer.text == "OK"
+
+
+@pytest.mark.parametrize(
+    ("reasoning_content", "expected"),
+    [
+        ('{"category":"chat","text":"OK"}', "OK"),
+        ("Модель ещё рассуждает.", None),
+    ],
+)
+async def test_lm_studio_validates_structured_mlx_reply(
+    reasoning_content: str, expected: str | None
+) -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": "", "reasoning_content": reasoning_content}}
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        model = LocalChat(client, "http://localhost:1234/v1", "qwen3.8-27b-mlx")
+        answer = await model.reply("Расскажи о себе", [])
+        assert (answer.text if answer else None) == expected
 
 
 async def test_gemini_uses_plain_chat_and_only_labels_for_command_detection(

@@ -59,7 +59,10 @@ async def test_five_legal_cases_and_local_model_isolation(
     model_calls: list[dict[str, object]] = []
 
     def model(request: httpx.Request) -> httpx.Response:
-        model_calls.append(json.loads(request.content))
+        assert request.url.path == "/v1/chat/completions"
+        body = json.loads(request.content)
+        assert body["response_format"]["json_schema"]["name"] == "LegalQuery"
+        model_calls.append(body)
         parsed = {
             "topic": "deadline",
             "payer": "ip",
@@ -67,10 +70,12 @@ async def test_five_legal_cases_and_local_model_isolation(
             "year": 2026,
             "quarter": 1,
         }
-        return httpx.Response(200, json={"message": {"content": json.dumps(parsed)}})
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": json.dumps(parsed)}}]}
+        )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(model)) as local:
-        app.state.chat_model = LocalChat(local, "http://localhost:11434", "demo")
+        app.state.chat_model = LocalChat(local, "http://localhost:1234/v1", "demo")
         supported = (
             await send(client, chat, auth, f"{LEGAL} Счёт {FIRST_ACCOUNT}")
         ).json()

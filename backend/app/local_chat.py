@@ -24,7 +24,11 @@ def validate_local_chat(url: str, model: str) -> None:
         )
     ):
         raise ValueError("BUBI_CHAT_URL должен указывать на локальный HTTP API модели.")
-    if host not in {"localhost", "ollama", "host.docker.internal"}:
+    if endpoint.path.rstrip("/") not in {"", "/v1"}:
+        raise ValueError(
+            "BUBI_CHAT_URL должен указывать на базовый адрес API LM Studio."
+        )
+    if host not in {"localhost", "host.docker.internal"}:
         try:
             address = ip_address(host)
         except ValueError:
@@ -38,11 +42,17 @@ def validate_local_chat(url: str, model: str) -> None:
 
 
 class LocalChat:
-    def __init__(self, client: httpx.AsyncClient, url: str, model: str) -> None:
+    def __init__(
+        self, client: httpx.AsyncClient, url: str, model: str, *, api_key: str = ""
+    ) -> None:
         validate_local_chat(url, model)
         self._client = client
-        self._endpoint = f"{url.rstrip('/')}/api/chat"
+        base_url = url.rstrip("/")
+        if not base_url.endswith("/v1"):
+            base_url += "/v1"
+        self._endpoint = f"{base_url}/chat/completions"
         self._model = model
+        self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
 
     async def extract_legal(
         self, question: str, sources: list[Fragment]
@@ -95,18 +105,42 @@ class LocalChat:
         messages: list[dict[str, str]],
         shape: type[T],
     ) -> T | None:
+        schema = shape.model_json_schema()
+        schema.setdefault("additionalProperties", False)
         try:
             response = await self._client.post(
                 self._endpoint,
+                headers=self._headers,
                 json={
                     "model": self._model,
                     "messages": messages,
                     "stream": False,
-                    "format": shape.model_json_schema(),
-                    "options": {"temperature": 0, "num_predict": 200},
+                    "response_format": {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": shape.__name__,
+                            "strict": True,
+                            "schema": schema,
+                        },
+                    },
+                    "temperature": 0,
+                    "max_tokens": 512,
                 },
             )
             response.raise_for_status()
-            return shape.model_validate_json(response.json()["message"]["content"])
-        except (httpx.HTTPError, ValidationError, ValueError, KeyError, TypeError):
+            message = response.json()["choices"][0]["message"]
+            content = message.get("content")
+            if content is None or (isinstance(content, str) and not content.strip()):
+                # Some MLX templates put the entire schema-constrained object here.
+                content = message.get("reasoning_content")
+            return shape.model_validate_json(content)
+        except (
+            httpx.HTTPError,
+            ValidationError,
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
+            AttributeError,
+        ):
             return None
