@@ -60,7 +60,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     httpx.AsyncClient(timeout=15.0, trust_env=False)
                 )
                 chat = LocalChat(
-                    chat_http, settings.bubi_chat_url, settings.bubi_chat_model
+                    chat_http,
+                    settings.bubi_chat_url,
+                    settings.bubi_chat_model,
+                    api_key=settings.bubi_chat_api_key.get_secret_value(),
                 )
             elif key:
                 gemini = await stack.enter_async_context(genai.Client(api_key=key).aio)
