@@ -220,7 +220,7 @@ async def test_selected_account_must_belong_to_the_session(
         client,
         chat,
         auth,
-        f"Прогноз по счёту {FIRST_ACCOUNT} на сегодня. Платёж 100 BYN.",
+        "Прогноз по счёту BY03BPSB30121692710539330020 на сегодня. Платёж 100 BYN.",
     )
     assert rejected.kind == "clarification"
     assert rejected.data["missing"] == ["account"]
