@@ -3,7 +3,6 @@ import { onMounted, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
   MessageCircle,
-  ChartNoAxesColumnIncreasing,
   Files,
   Settings2,
   Plus,
@@ -20,7 +19,6 @@ import { useThemeWave } from './components/useThemeWave'
 import { usePageMotion } from './components/usePageMotion'
 const links = [
   { to: '/', name: 'Чат', icon: MessageCircle },
-  { to: '/analytics', name: 'Аналитика', icon: ChartNoAxesColumnIncreasing },
   { to: '/documents', name: 'Документы', icon: Files },
   { to: '/settings', name: 'Настройки', icon: Settings2 },
 ]
@@ -44,8 +42,8 @@ onMounted(async () => {
     initialized.value = true
   }
 })
-function fresh() {
-  chat.fresh()
+async function fresh() {
+  await chat.fresh()
   router.push('/')
 }
 </script>
@@ -102,7 +100,7 @@ function fresh() {
             @click="toggleTheme"
           >
             <Sun v-if="dark" /><Moon v-else /></button
-          ><button class="new-chat" :disabled="chat.busy" @click="fresh">
+          ><button class="new-chat" :disabled="!chat.canSwitch" @click="fresh">
             <Plus :size="16" /><span>Новый диалог</span>
           </button>
         </div>

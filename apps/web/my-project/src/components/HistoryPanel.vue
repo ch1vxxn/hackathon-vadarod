@@ -46,7 +46,7 @@ async function open(id: string) {
             <li v-for="h in chat.history" :key="h.id">
               <button
                 type="button"
-                :disabled="chat.busy"
+                :disabled="!chat.canSwitch"
                 :aria-current="h.id === chat.current ? 'true' : undefined"
                 @click="open(h.id)"
               >

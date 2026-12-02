@@ -1,8 +1,8 @@
-const assert = require('node:assert/strict')
-const { resolve } = require('node:path')
-const { chromium } = require('playwright')
+import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
+import { chromium } from 'playwright'
 
-const address = process.env.TEST_URL || 'http://127.0.0.1:4185'
+const address = process.env.TEST_URL || 'http://127.0.0.1:4183'
 const origin = new URL(address).origin
 const fixture = process.env.VOICE_AUDIO_FILE
 const fakeMic = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
@@ -79,26 +79,47 @@ async function verifySpeech(browser) {
     return route.abort()
   })
   const page = await context.newPage()
+  const sent = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/messages')) sent.push(request)
+  })
   try {
     await page.goto(address)
     await page.getByRole('button', { name: 'Голосовой режим', exact: true }).click()
     await page.getByRole('heading', { name: 'Слушаю вас' }).waitFor()
-    const field = page.getByRole('textbox', { name: 'Распознанный текст' })
+    const field = page.getByRole('textbox', { name: 'Сообщение Буби' })
     await field.waitFor({ timeout: 90_000 })
     const text = await field.inputValue()
     assert.match(text, new RegExp(process.env.VOICE_EXPECT || 'операц|сч[её]т', 'i'))
+    assert.equal(sent.length, 0, 'Transcription must wait for an explicit send')
+    const edited = text + ' Пожалуйста.'
+    await field.fill(edited)
+    await page.reload()
+    await field.waitFor()
+    assert.equal(await field.inputValue(), edited)
+    assert.equal(await field.getAttribute('aria-describedby'), 'voice-draft-hint')
     const request = page.waitForResponse(
       (r) => r.url().endsWith('/messages') && r.request().method() === 'POST',
     )
-    await page.getByRole('button', { name: 'Отправить текст' }).click()
+    await page.getByRole('button', { name: 'Отправить', exact: true }).click()
     const reply = await request
     assert.equal(reply.request().postDataJSON().inputMode, 'voice')
-    assert.equal(reply.request().postDataJSON().text, text)
+    assert.equal(reply.request().postDataJSON().text, edited)
     assert.equal(reply.status(), 200)
     await page.getByRole('textbox', { name: 'Сообщение Буби' }).waitFor({ timeout: 25_000 })
+    const conversationId = new URL(reply.url()).pathname.split('/').at(-2)
+    const peer = await browser.newPage({ reducedMotion: 'reduce' })
+    try {
+      const shared = new URL(address)
+      shared.searchParams.set('conversation', conversationId)
+      await peer.goto(shared.toString())
+      await peer.getByText(edited, { exact: true }).waitFor()
+    } finally {
+      await peer.close()
+    }
     assert.deepEqual(external, [])
     console.log(
-      'PASS real Whisper transcription → Conversation API → chat, with no external browser requests',
+      'PASS local Whisper → editable chat draft → explicit Conversation API send, without external browser requests',
     )
   } finally {
     await context.close()

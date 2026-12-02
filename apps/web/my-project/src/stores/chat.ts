@@ -11,6 +11,22 @@ import {
 } from '../api/types'
 type Entry = { id: string; title: string }
 type Attempt = { id: string; text: string; inputMode?: InputMode; sentAt?: string }
+type Composer = { text: string; mode: InputMode }
+type Decision = { id: string; decision: 'confirm' | 'cancel' }
+type GenerationPhase = 'idle' | 'thinking' | 'streaming' | 'stopping' | 'completed' | 'error'
+type Turn = {
+  id: string
+  anchor?: string
+  traceId: string
+  text: string
+  summary: string
+  answer: string
+  phase: Exclude<GenerationPhase, 'idle'>
+  stopped?: boolean
+}
+type TranscriptItem =
+  | { id: string; message: Message; index: number }
+  | { id: string; turn: Turn; showPrompt: boolean; showAnswer: boolean }
 function cached<T>(key: string, fallback: T): T {
   try {
     return JSON.parse(localStorage.getItem(scope + key) || 'null') ?? fallback
@@ -18,25 +34,96 @@ function cached<T>(key: string, fallback: T): T {
     return fallback
   }
 }
+function readComposer(id: string): Composer {
+  const saved = cached<Composer | string>('input:' + id, '')
+  if (typeof saved === 'string') return { text: saved, mode: saved ? 'voice' : 'text' }
+  return { text: saved.text, mode: saved.mode === 'text' ? 'text' : 'voice' }
+}
 export const useChat = defineStore('chat', () => {
   const history = ref(cached<Entry[]>('history', []))
   const current = ref(cached<string>('selected', ''))
   const conversation = ref<Conversation | null>(null)
   const busy = ref(false),
     error = ref(''),
-    input = ref(cached<string>('input:' + current.value, ''))
+    input = ref(readComposer(current.value).text)
+  const inputMode = ref<InputMode>(readComposer(current.value).mode)
   const messages = computed(() => conversation.value?.messages ?? [])
-  const sentTimes = ref(cached<Record<string, string>>('sentTimes', {}))
-  const errorTraceId = ref('')
-  watch(
-    input,
-    (text) => localStorage.setItem(scope + 'input:' + current.value, JSON.stringify(text)),
-    { flush: 'sync' },
+  const streamingTurn = ref<Turn>()
+  const savedTurns = ref(cached<Record<string, Turn[]>>('streamed-turns', {}))
+  let streamController: AbortController | undefined
+  let sending: Promise<void> | undefined
+  const generationPhase = computed(() => streamingTurn.value?.phase ?? 'idle')
+  const canStop = computed(
+    () => generationPhase.value === 'thinking' || generationPhase.value === 'streaming',
   )
+  const canSwitch = computed(() => !busy.value || canStop.value)
+  const transcript = computed<TranscriptItem[]>(() => {
+    const items: TranscriptItem[] = messages.value.map((message, index) => ({
+      id: message.messageId,
+      message,
+      index,
+    }))
+    const active = streamingTurn.value
+    const turns = (savedTurns.value[current.value] ?? []).filter((turn) => turn.id !== active?.id)
+    if (active) turns.push(active)
+    for (const turn of turns) {
+      const reply = items.findIndex(
+        (item) =>
+          'message' in item &&
+          item.message.role === 'assistant' &&
+          item.message.traceId === turn.traceId,
+      )
+      const prompt = items.findIndex(
+        (item) =>
+          'message' in item &&
+          item.message.role === 'user' &&
+          item.message.traceId === turn.traceId,
+      )
+      const anchor = items.findIndex((item) => item.id === turn.anchor)
+      const index = reply >= 0 ? reply : prompt >= 0 ? prompt + 1 : anchor + 1
+      items.splice(index, 0, {
+        id: 'turn:' + turn.id,
+        turn,
+        showPrompt: prompt < 0,
+        showAnswer: reply < 0,
+      })
+    }
+    return items
+  })
+  const sentTimes = ref(cached<Record<string, string>>('sentTimes', {}))
+  function rememberTime(message: Message, time = new Date().toISOString()) {
+    if (sentTimes.value[message.messageId]) return
+    sentTimes.value[message.messageId] = time
+    localStorage.setItem(scope + 'sentTimes', JSON.stringify(sentTimes.value))
+  }
+  const voiceMessages = ref(cached<Record<string, boolean>>('voiceMessages', {}))
+  const staleVersions = ref(cached<Record<string, number>>('staleVersions', {}))
+  const activeDraftMessage = computed(() => {
+    const active = conversation.value?.activeDraft
+    if (!active || active.version <= (staleVersions.value[active.draftId] ?? 0)) return
+    const latest = messages.value.findLast(
+      (m): m is Message<'draft'> => m.kind === 'draft' && m.data.draftId === active.draftId,
+    )
+    if (latest?.data.version === active.version) return latest
+  })
+  const errorTraceId = ref('')
+  function saveComposer() {
+    localStorage.setItem(
+      scope + 'input:' + current.value,
+      JSON.stringify({ text: input.value, mode: inputMode.value }),
+    )
+  }
+  watch(input, saveComposer, { flush: 'sync' })
+  function setComposer(text: string, mode: InputMode) {
+    inputMode.value = mode
+    input.value = text
+    saveComposer()
+  }
   function select(id: string) {
+    const draft = readComposer(id)
     current.value = id
     localStorage.setItem(scope + 'selected', JSON.stringify(id))
-    input.value = cached('input:' + id, '')
+    setComposer(draft.text, draft.mode)
     conversation.value = null
     error.value = ''
   }
@@ -44,9 +131,9 @@ export const useChat = defineStore('chat', () => {
     history.value = history.value.filter((entry) => entry.id !== id)
     localStorage.setItem(scope + 'history', JSON.stringify(history.value))
     if (current.value === id) {
-      const draft = input.value
+      const draft = { text: input.value, mode: inputMode.value }
       select('')
-      if (draft) input.value = draft
+      if (draft.text || draft.mode === 'voice') setComposer(draft.text, draft.mode)
     }
   }
   function isUnavailable(error: unknown) {
@@ -75,6 +162,10 @@ export const useChat = defineStore('chat', () => {
     if (current.value) conversation.value = await (await client()).read(current.value)
   }
   async function open(id: string, restoring = false) {
+    if (canStop.value) {
+      stop()
+      await sending
+    }
     await run(async () => {
       let data: Conversation
       try {
@@ -91,10 +182,14 @@ export const useChat = defineStore('chat', () => {
       remember(id, data.messages.find((m) => m.role === 'user')?.text || 'Новый диалог')
     })
   }
-  function fresh() {
+  async function fresh() {
+    if (canStop.value) {
+      stop()
+      await sending
+    }
     if (!busy.value) {
       select('')
-      input.value = ''
+      setComposer('', 'text')
       explanation.value = null
     }
   }
@@ -102,33 +197,93 @@ export const useChat = defineStore('chat', () => {
     history.value = [{ id, title }, ...history.value.filter((h) => h.id !== id)]
     localStorage.setItem(scope + 'history', JSON.stringify(history.value))
   }
-  async function send(mode?: InputMode) {
+  function stop() {
+    if (!streamingTurn.value || !canStop.value) return
+    streamingTurn.value.phase = 'stopping'
+    streamController?.abort()
+  }
+  function saveTurn(id: string, attemptId: string, turn?: Turn) {
+    const turns = savedTurns.value[id] ?? []
+    const index = turns.findIndex((entry) => entry.id === attemptId)
+    if (index >= 0) turns.splice(index, 1, ...(turn ? [turn] : []))
+    else if (turn) turns.push(turn)
+    if (turns.length) savedTurns.value[id] = turns
+    else delete savedTurns.value[id]
+    try {
+      localStorage.setItem(scope + 'streamed-turns', JSON.stringify(savedTurns.value))
+    } catch {
+      // A full or unavailable cache should not prevent sending another message.
+    }
+  }
+  async function send() {
     const text = input.value.trim()
-    if (!text) return
-    await run(async () => {
+    if (busy.value || !text) return
+    const mode = inputMode.value
+    sending = run(async () => {
       const api = await client()
       for (let attemptNumber = 0; attemptNumber < 2; attemptNumber++) {
         const existing = current.value
         if (!existing) {
           const { conversationId } = await api.create()
-          localStorage.removeItem(scope + 'input:')
+          setComposer('', 'text')
           select(conversationId)
-          input.value = text
+          setComposer(text, mode)
           remember(conversationId, text)
         }
-        const key = 'pending:' + current.value
+        const id = current.value
+        const key = 'pending:' + id
         const previous = cached<Attempt | null>(key, null)
         const inputMode =
-          mode ?? (previous?.text === text ? previous.inputMode : undefined) ?? 'text'
+          mode === 'voice' || (previous?.text === text && previous.inputMode === 'voice')
+            ? 'voice'
+            : 'text'
         const attempt =
           previous?.text === text && (previous.inputMode ?? 'text') === inputMode
             ? previous
             : { text, id: uid(), inputMode, sentAt: new Date().toISOString() }
         localStorage.setItem(scope + key, JSON.stringify(attempt))
+        const controller = new AbortController()
+        streamController = controller
+        const previousTurn = savedTurns.value[id]?.find((turn) => turn.id === attempt.id)
+        const anchor = previousTurn ? previousTurn.anchor : transcript.value.at(-1)?.id
         let reply: Message
         try {
-          reply = await api.send(current.value, attempt.id, text, inputMode)
+          reply = await api.send(id, attempt.id, text, inputMode, {
+            signal: controller.signal,
+            start(traceId) {
+              streamingTurn.value = {
+                id: attempt.id,
+                anchor,
+                traceId,
+                text,
+                phase: 'thinking',
+                summary: '',
+                answer: '',
+              }
+            },
+            update(event) {
+              const turn = streamingTurn.value
+              if (!turn || controller.signal.aborted) return
+              if (event.type === 'thinking_summary') {
+                turn.summary = event.mode === 'append' ? turn.summary + event.text : event.text
+              } else {
+                turn.phase = 'streaming'
+                turn.answer += event.text
+              }
+            },
+          })
         } catch (error) {
+          const turn = streamingTurn.value
+          if (turn) {
+            const stopped = controller.signal.aborted
+            saveTurn(id, attempt.id, { ...turn, phase: stopped ? 'completed' : 'error', stopped })
+            streamingTurn.value = undefined
+            if (stopped) {
+              localStorage.removeItem(scope + key)
+              setComposer('', 'text')
+              return
+            }
+          }
           if (error instanceof ApiError && error.status === 409)
             localStorage.removeItem(scope + key)
           if (existing && attemptNumber === 0 && isUnavailable(error)) {
@@ -136,6 +291,19 @@ export const useChat = defineStore('chat', () => {
             continue
           }
           throw error
+        } finally {
+          streamController = undefined
+        }
+        rememberTime(reply)
+        if (streamingTurn.value) {
+          saveTurn(id, attempt.id, {
+            ...streamingTurn.value,
+            phase: 'completed',
+            answer: reply.text,
+          })
+          streamingTurn.value = undefined
+        } else if (previousTurn) {
+          saveTurn(id, attempt.id)
         }
         await reload()
         const userMessage = messages.value.find(
@@ -143,77 +311,151 @@ export const useChat = defineStore('chat', () => {
             message.role === 'user' &&
             (message.traceId === reply.traceId || message.messageId === attempt.id),
         )
-        if (userMessage && attempt.sentAt) {
-          sentTimes.value[userMessage.messageId] = attempt.sentAt
-          localStorage.setItem(scope + 'sentTimes', JSON.stringify(sentTimes.value))
+        if (userMessage && attempt.sentAt) rememberTime(userMessage, attempt.sentAt)
+        if (userMessage) {
+          voiceMessages.value[userMessage.messageId] = inputMode === 'voice'
+          localStorage.setItem(scope + 'voiceMessages', JSON.stringify(voiceMessages.value))
         }
         localStorage.removeItem(scope + key)
-        input.value = ''
+        setComposer('', 'text')
         return
       }
     })
+    try {
+      await sending
+    } finally {
+      sending = undefined
+    }
   }
   async function decide(draft: Draft, decision: 'confirm' | 'cancel') {
-    if (conversation.value?.activeDraft?.draftId !== draft.draftId) return
+    const isCurrent = () =>
+      conversation.value?.activeDraft?.draftId === draft.draftId &&
+      conversation.value.activeDraft.version === draft.version
+    const allowed = () => isCurrent() && activeDraftMessage.value?.actions.includes(decision)
+    if (!allowed()) return
     await run(async () => {
       const api = await client()
-      if (!api.decide) return
-      const key = scope + 'action:' + draft.draftId + ':' + draft.version
-      const pending = JSON.parse(localStorage.getItem(key) || 'null') as {
-        id: string
-        decision: string
-      } | null
-      if (pending && pending.decision !== decision) {
+      const key = 'action:' + draft.draftId + ':' + draft.version
+      const pending = cached<Decision | null>(key, null)
+      const clear = () => localStorage.removeItem(scope + key)
+      if (pending) {
         await reload()
-        throw new ApiError(409, 'Уточните результат предыдущего решения, повторив его.')
+        if (!isCurrent()) {
+          clear()
+          if (hasFinalDraftStatus(draft.draftId)) return
+          throw new ApiError(409, 'Черновик изменился. Проверьте актуальные данные.')
+        }
+        if (!allowed())
+          throw new ApiError(409, 'Действие больше недоступно. Проверьте обновлённый черновик.')
+        if (pending.decision !== decision)
+          throw new ApiError(409, 'Уточните результат предыдущего решения, повторив его.')
       }
       const id = pending?.id ?? uid()
-      localStorage.setItem(key, JSON.stringify({ id, decision }))
+      localStorage.setItem(scope + key, JSON.stringify({ id, decision }))
       try {
-        await api.decide(draft.draftId, id, draft.version, decision)
-        await reload()
-        localStorage.removeItem(key)
+        const reply = await api.decide(draft.draftId, id, draft.version, decision)
+        rememberTime(reply)
       } catch (e) {
-        await reload().catch(() => {})
-        if (
-          !(e instanceof ApiError) &&
-          conversation.value?.messages.some(
-            (m) => m.kind === 'payment_status' && m.data.draftId === draft.draftId,
-          ) &&
-          conversation.value.activeDraft?.draftId !== draft.draftId
-        ) {
-          localStorage.removeItem(key)
+        const refreshed = await reload().then(
+          () => true,
+          () => false,
+        )
+        if (refreshed && hasFinalDraftStatus(draft.draftId)) {
+          clear()
           return
         }
         if (e instanceof ApiError && e.status === 409) {
-          if (conversation.value && e.currentDraft) conversation.value.activeDraft = e.currentDraft
-          localStorage.removeItem(key)
+          if (
+            e.code === 'STALE_VERSION' ||
+            (e.currentDraft?.draftId === draft.draftId && e.currentDraft.version > draft.version)
+          ) {
+            staleVersions.value[draft.draftId] = Math.max(
+              staleVersions.value[draft.draftId] ?? 0,
+              e.currentDraft?.draftId === draft.draftId
+                ? Math.max(draft.version, e.currentDraft.version - 1)
+                : draft.version,
+            )
+            localStorage.setItem(scope + 'staleVersions', JSON.stringify(staleVersions.value))
+          }
+          if (
+            conversation.value?.activeDraft?.draftId === draft.draftId &&
+            e.currentDraft?.draftId === draft.draftId &&
+            e.currentDraft.version > conversation.value.activeDraft.version
+          )
+            conversation.value.activeDraft = e.currentDraft
+          if (!isCurrent()) {
+            clear()
+            throw new ApiError(
+              409,
+              'Черновик изменился. Проверьте данные и выберите действие снова.',
+              undefined,
+              e.traceId,
+            )
+          }
+          throw new ApiError(
+            409,
+            'Сервер вернул конфликт решения. Обновите диалог и проверьте историю операций.',
+            undefined,
+            e.traceId,
+          )
         }
+        if (e instanceof ApiError && [400, 403, 404, 422].includes(e.status)) clear()
         throw e
       }
+      await reload()
+      if (isCurrent())
+        throw new ApiError(
+          409,
+          'Результат решения пока не появился в истории. Обновите диалог и проверьте его.',
+        )
+      clear()
     })
   }
-  const explanation = ref<Message | null>(null)
-  async function explain(trace: string) {
-    explanation.value = null
+  function hasFinalDraftStatus(draftId: string) {
+    return (
+      conversation.value?.activeDraft?.draftId !== draftId &&
+      messages.value.some(
+        (message) => message.kind === 'payment_status' && message.data.draftId === draftId,
+      )
+    )
+  }
+  const explanation = ref<{ messageId: string; reply: Message<'explanation'> } | null>(null)
+  async function explain(message: Message) {
     await run(async () => {
+      if (explanation.value?.messageId === message.messageId) {
+        explanation.value = null
+        return
+      }
+      explanation.value = null
       const api = await client()
-      if (api.explain) explanation.value = await api.explain(trace)
+      explanation.value = {
+        messageId: message.messageId,
+        reply: await api.explain(message.traceId),
+      }
     })
   }
   return {
     history,
     current,
     conversation,
+    activeDraftMessage,
     messages,
+    transcript,
+    generationPhase,
+    canStop,
+    canSwitch,
     sentTimes,
+    voiceMessages,
     input,
+    inputMode,
     busy,
     error,
     errorTraceId,
     open,
     fresh,
+    setComposer,
     send,
+    stop,
     decide,
     explain,
     explanation,

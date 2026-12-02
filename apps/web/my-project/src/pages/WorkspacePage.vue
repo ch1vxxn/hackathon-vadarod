@@ -2,17 +2,13 @@
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  ChartNoAxesCombined,
   Files,
   Search,
-  ArrowRight,
   Store,
   Pencil,
   UserRound,
 } from 'lucide-vue-next'
 import { useChat } from '../stores/chat'
-import ForecastCard from '../components/cards/ForecastCard.vue'
-import ForecastOverview from '../components/ForecastOverview.vue'
 import DraftCard from '../components/cards/DraftCard.vue'
 import SearchCard from '../components/cards/SearchCard.vue'
 import StatusCard from '../components/cards/StatusCard.vue'
@@ -21,7 +17,6 @@ const chat = useChat(),
   route = useRoute(),
   router = useRouter(),
   query = ref('')
-const forecast = computed(() => chat.messages.findLast((m) => m.kind === 'forecast'))
 const docs = computed(() =>
   chat.messages.filter(
     (m) =>
@@ -68,21 +63,7 @@ function ask(text: string) {
 </script>
 <template>
   <main class="workspace">
-    <template v-if="route.name === 'analytics'"
-      ><h1 data-page-reveal>Аналитика</h1>
-      <template v-if="forecast?.kind === 'forecast'">
-        <ForecastOverview :key="forecast.messageId" :data="forecast.data" />
-        <ForecastCard :data="forecast.data" />
-      </template>
-      <section v-else class="empty-panel" data-page-reveal>
-        <ChartNoAxesCombined />
-        <h2>Финансовый прогноз</h2>
-        <p>Запросите прогноз в чате, чтобы увидеть баланс, обязательства и ожидаемый остаток.</p>
-        <button class="primary" @click="ask('Хватит ли денег на оплату и аренду?')">
-          Запросить прогноз <ArrowRight :size="16" />
-        </button></section
-    ></template>
-    <template v-else-if="route.name === 'documents'"
+    <template v-if="route.name === 'documents'"
       ><h1 data-page-reveal>Документы</h1>
       <label class="search" data-page-reveal
         ><Search :size="18" /><input

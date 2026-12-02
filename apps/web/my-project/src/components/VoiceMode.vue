@@ -15,7 +15,6 @@ import { createLocalSpeechToText } from '../api/speech'
 const props = defineProps<{
   origin?: DOMRect
   pending?: PendingCapture
-  submit: (text: string) => Promise<string>
 }>()
 const emit = defineEmits<{ close: [draft?: string] }>()
 const state = ref<VoicePhase>('idle')
@@ -23,8 +22,6 @@ const note = ref('')
 const speech = createLocalSpeechToText(() => {
   if (state.value === 'transcribing') note.value = 'Распознаю запись на устройстве.'
 })
-const transcript = ref('')
-const review = ref(false)
 const root = ref<HTMLElement>()
 const traveler = ref<HTMLElement>()
 const analyser = shallowRef<AnalyserNode | null>(null)
@@ -49,8 +46,6 @@ let capture: PendingCapture | undefined
 let source: MediaStreamAudioSourceNode | undefined
 let worklet: AudioWorkletNode | undefined
 let transcription: AbortController | undefined
-let utterance: SpeechSynthesisUtterance | undefined
-let speechTimer: ReturnType<typeof setTimeout> | undefined
 let chunks: Float32Array[] = []
 let sampleRate = 0
 let elapsed = 0
@@ -92,8 +87,6 @@ function microphoneError(error: unknown) {
 async function start(pending = requestVoiceCapture()) {
   releaseCapture()
   capture = pending
-  review.value = false
-  transcript.value = ''
   state.value = 'requesting_permission'
   note.value = 'Разрешите доступ к микрофону для этого сайта.'
   try {
@@ -168,12 +161,12 @@ async function finishRecording() {
     const audio = await toSpeechAudio(recorded, sampleRate)
     const text = await speech.transcribe(audio, controller.signal)
     if (!alive || controller.signal.aborted) return
-    transcript.value = text
-    review.value = Boolean(text)
+    if (text.trim()) {
+      emit('close', text)
+      return
+    }
     state.value = 'paused'
-    note.value = text
-      ? 'Проверьте текст перед отправкой.'
-      : 'Речь не распознана. Попробуйте ещё раз.'
+    note.value = 'Речь не распознана. Попробуйте ещё раз.'
   } catch (error) {
     if (alive && controller.signal.reason?.name !== 'AbortError') {
       fail(
@@ -192,45 +185,6 @@ function pause() {
   note.value = 'Запись приостановлена. Нажмите «Продолжить», чтобы начать новую запись.'
   state.value = 'paused'
 }
-async function sendTranscript() {
-  const text = transcript.value.trim()
-  if (!text || state.value !== 'paused') return
-  state.value = 'processing'
-  note.value = 'Отправляю запрос Буби.'
-  try {
-    const reply = await props.submit(text)
-    if (!alive) return
-    transcript.value = ''
-    const voice = window.speechSynthesis
-      ?.getVoices()
-      .find((item) => item.localService && item.lang.startsWith('ru'))
-    if (!voice || !reply) {
-      emit('close')
-      return
-    }
-    note.value = reply
-    utterance = new SpeechSynthesisUtterance(reply)
-    utterance.voice = voice
-    utterance.onstart = () => {
-      if (alive) state.value = 'speaking'
-    }
-    let completed = false
-    const finishSpeaking = () => {
-      if (!alive || completed) return
-      completed = true
-      clearTimeout(speechTimer)
-      emit('close')
-    }
-    utterance.onend = utterance.onerror = finishSpeaking
-    speechTimer = setTimeout(finishSpeaking, 15000)
-    window.speechSynthesis.speak(utterance)
-  } catch {
-    if (!alive) return
-    state.value = 'paused'
-    note.value = 'Буби не ответил. Повторите отправку или вернитесь в чат.'
-  }
-}
-
 onMounted(() => {
   const el = traveler.value
   if (el && props.origin) {
@@ -251,13 +205,16 @@ onMounted(() => {
   }
   if (props.pending) void start(props.pending)
 })
-onBeforeUnmount(() => {
+function stop() {
+  if (!alive) return
   alive = false
   releaseCapture()
   transcription?.abort()
   speech.dispose()
-  clearTimeout(speechTimer)
-  if (utterance) window.speechSynthesis?.cancel()
+}
+defineExpose({ stop })
+onBeforeUnmount(() => {
+  stop()
   motion?.revert()
 })
 </script>
@@ -267,29 +224,10 @@ onBeforeUnmount(() => {
     <BubiAudioVisualizer :phase="state" :analyser="analyser">
       <div ref="traveler" class="voice-traveler"><BubiOrb :state="mascot" /></div>
     </BubiAudioVisualizer>
-    <h1>{{ review && state === 'paused' ? 'Проверьте расшифровку' : labels[state] }}</h1>
+    <h1>{{ labels[state] }}</h1>
     <p role="status">{{ note }}</p>
-    <form
-      v-if="review && state !== 'speaking'"
-      class="voice-transcript composer"
-      @submit.prevent="sendTranscript"
-    >
-      <textarea
-        v-model="transcript"
-        rows="2"
-        aria-label="Распознанный текст"
-        :disabled="state === 'processing'"
-      />
-      <button type="submit" class="primary" :disabled="state !== 'paused' || !transcript.trim()">
-        Отправить текст
-      </button>
-    </form>
     <div class="voice-buttons">
-      <button
-        type="button"
-        aria-label="Текстовый ввод"
-        @click="emit('close', transcript || undefined)"
-      >
+      <button type="button" aria-label="Текстовый ввод" @click="emit('close')">
         <Keyboard />
       </button>
       <button
@@ -317,7 +255,7 @@ onBeforeUnmount(() => {
         type="button"
         class="primary"
         aria-label="Остановить голосовой режим"
-        @click="emit('close', transcript || undefined)"
+        @click="emit('close')"
       >
         <Square />
       </button>
@@ -339,13 +277,5 @@ onBeforeUnmount(() => {
 }
 .voice p {
   min-height: 2.8em;
-}
-.voice-transcript {
-  text-align: left;
-}
-.voice-transcript button {
-  border-radius: 9px;
-  padding: 7px 12px;
-  margin-top: 8px;
 }
 </style>

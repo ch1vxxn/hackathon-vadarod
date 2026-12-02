@@ -41,6 +41,7 @@ export interface IncomeScenario {
 }
 interface Payloads {
   user_text: Record<string, never>
+  assistant_text: Record<string, never>
   clarification: {
     missing: string[]
     accounts?: string[]
@@ -102,17 +103,31 @@ export interface Conversation {
   activeDraft: Draft | null
 }
 export type InputMode = 'text' | 'voice'
+export type GenerationDelta =
+  | { type: 'thinking_summary'; text: string; mode: 'append' | 'replace' }
+  | { type: 'token'; text: string }
+export interface GenerationStream {
+  signal: AbortSignal
+  start(traceId: string): void
+  update(event: GenerationDelta): void
+}
 export interface Adapter {
   create(): Promise<{ conversationId: string }>
   read(id: string): Promise<Conversation>
-  send(id: string, clientMessageId: string, text: string, inputMode: InputMode): Promise<Message>
-  decide?(
+  send(
+    id: string,
+    clientMessageId: string,
+    text: string,
+    inputMode: InputMode,
+    stream?: GenerationStream,
+  ): Promise<Message>
+  decide(
     id: string,
     actionId: string,
     version: number,
     decision: 'confirm' | 'cancel',
   ): Promise<Message>
-  explain?(traceId: string): Promise<Message>
+  explain(traceId: string): Promise<Message<'explanation'>>
 }
 export class ApiError extends Error {
   constructor(

@@ -1,8 +1,8 @@
 // Exercise the Web UI against responses shaped like the live chat contract.
-const assert = require('node:assert/strict')
-const { randomUUID } = require('node:crypto')
-const { chromium } = require('playwright')
-const fixtures = require('../src/api/fixtures.json')
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { chromium } from 'playwright'
+import fixtures from '../src/api/fixtures.json' with { type: 'json' }
 
 const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
 
@@ -33,6 +33,18 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     let creates = 0
     let nextFailure
     let nextReply
+    let failDecision
+    let staleView
+    const decisions = []
+    const explanationCalls = []
+    const explanation = {
+      messageId: randomUUID(),
+      role: 'assistant',
+      kind: 'explanation',
+      text: 'Данные получены из банковского API.',
+      data: fixture('explanation'),
+      actions: [],
+    }
     let browserTimeout = false
     await page.addInitScript(() => {
       const timeout = AbortSignal.timeout.bind(AbortSignal)
@@ -42,7 +54,7 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
       const req = route.request()
       const path = new URL(req.url()).pathname
       const json = (data, status = 200) => route.fulfill({ status, json: data })
-      const fail = (status, code) =>
+      const fail = (status, code, details = {}) =>
         json(
           {
             messageId: randomUUID(),
@@ -50,7 +62,7 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
             role: 'assistant',
             kind: 'error',
             text: 'Internal diagnostic detail',
-            data: { code },
+            data: { code, ...details },
             actions: [],
           },
           status,
@@ -62,17 +74,59 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
         creates++
         return json({ conversationId: state.conversationId }, 201)
       }
+      if (path.startsWith('/bubi/v1/traces/')) {
+        const trace = path.split('/').at(-2)
+        assert.equal(req.method(), 'GET')
+        assert.ok(state.messages.some((message) => message.traceId === trace))
+        explanationCalls.push(trace)
+        return json({ ...explanation, traceId: trace })
+      }
+      if (path.startsWith('/bubi/v1/drafts/')) {
+        assert.equal(path, '/bubi/v1/drafts/' + state.activeDraft.draftId + '/decision')
+        assert.equal(req.method(), 'POST')
+        const body = req.postDataJSON()
+        assert.equal(body.channel, 'WEB')
+        assert.match(body.actionId, /^[0-9a-f-]{36}$/i)
+        decisions.push(body)
+        const failure = failDecision
+        failDecision = undefined
+        if (body.version !== state.activeDraft.version)
+          return fail(409, 'STALE_VERSION', { currentDraft: state.activeDraft })
+        if (failure === 'before') return route.abort()
+        if (failure === 'lag') staleView = structuredClone(state)
+        const reply = {
+          messageId: randomUUID(),
+          traceId: randomUUID(),
+          role: 'assistant',
+          kind: 'payment_status',
+          text: body.decision === 'confirm' ? 'Симуляция принята банком.' : 'Черновик отменён.',
+          data: {
+            draftId: state.activeDraft.draftId,
+            status: body.decision === 'confirm' ? 'accepted' : 'cancelled',
+          },
+          actions: ['explain'],
+        }
+        state.activeDraft = null
+        state.messages.push(reply)
+        return failure === 'after' ? route.abort() : json(reply)
+      }
       if (req.method() === 'GET') {
         assert.equal(path, '/bubi/v1/conversations/' + state.conversationId)
-        return json(state)
+        const view = staleView ?? state
+        staleView = undefined
+        return json(view)
       }
       assert.equal(path, '/bubi/v1/conversations/' + state.conversationId + '/messages')
       const body = req.postDataJSON()
       attempts.push(body)
       assert.equal(body.channel, 'WEB')
-      assert.equal(body.inputMode, 'text')
+      assert.equal(
+        body.inputMode,
+        ['да', 'Когда подавать декларацию?'].includes(body.text) ? 'voice' : 'text',
+      )
       const failure = nextFailure
       nextFailure = undefined
+      if (failure === 'offline') return route.abort()
       if (failure === 'timeout') {
         assert.ok(browserTimeout)
         await new Promise((resolve) => setTimeout(resolve, 150))
@@ -246,28 +300,15 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await alternate.getByText(/Первый дефицит 2026-12-01.*82,00 BYN/).waitFor()
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.getByRole('link', { name: 'Аналитика', exact: true }).click()
-    await page.getByRole('heading', { name: 'Списания по датам' }).waitFor()
-    assert.equal(await page.locator('.forecast-line').count(), 1)
-    assert.equal(await page.locator('.plot-dot').count(), projection.items.length)
-    assert.equal(await page.locator('.forecast-segment').count(), projection.items.length)
-    await page.waitForFunction(
-      () =>
-        document.querySelector('.forecast-kpi strong')?.textContent === '18,00 BYN' &&
-        document.querySelectorAll('.forecast-kpi strong')[2]?.textContent === '38,00 BYN' &&
-        document.querySelector('.forecast-line')?.getAttribute('stroke-dashoffset') === '0',
-    )
-    assert.deepEqual(await page.locator('.forecast-kpi strong').allTextContents(), [
-      '18,00 BYN',
-      '-82,00 BYN',
-      '38,00 BYN',
-    ])
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
       true,
     )
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.getByRole('link', { name: 'Чат', exact: true }).click()
+    assert.equal(await page.getByRole('link', { name: 'Аналитика', exact: true }).count(), 0)
+    await page.goto(new URL('/analytics', origin).toString())
+    await page.waitForURL(new URL('/', origin).toString())
+    assert.equal(new URL(page.url()).pathname, '/')
     await page.reload()
     await page.getByText('Прогноз получен.', { exact: true }).waitFor()
     await page.getByText('Симуляция · Черновик v2', { exact: true }).waitFor()
@@ -278,8 +319,190 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     state.activeDraft = updated
     await page.reload()
     await page.getByText('Симуляция · Черновик v2', { exact: true }).waitFor()
+
+    const confirm = page.getByRole('button', { name: 'Подтвердить', exact: true })
+    const cancel = page.getByRole('button', { name: 'Отменить', exact: true })
+    const lastDraft = state.messages.findLast((message) => message.kind === 'draft')
+    lastDraft.actions = ['confirm', 'cancel', 'explain']
+    await page.evaluate((id) => {
+      localStorage.setItem(
+        'bubi:http://localhost:8000/bubi/v1:input:' + id,
+        JSON.stringify({ text: 'Первичная расшифровка', mode: 'voice' }),
+      )
+    }, state.conversationId)
+    await page.reload()
+    await input.fill('да')
+    await input.press('ControlOrMeta+a')
+    await input.press('Backspace')
+    assert.equal(await input.inputValue(), '')
+    await input.press('ControlOrMeta+z')
+    assert.equal(await input.inputValue(), 'да')
+    assert.equal(await input.getAttribute('aria-describedby'), 'voice-draft-hint')
+    await input.press('ControlOrMeta+Shift+z')
+    assert.equal(await input.inputValue(), '')
+    await page.reload()
+    await input.waitFor()
+    assert.equal(await input.getAttribute('aria-describedby'), 'voice-draft-hint')
+    await input.fill('да')
+    await page.reload()
+    await confirm.waitFor()
+    assert.equal(await input.inputValue(), 'да')
+    const beforeVoice = attempts.length
+    nextFailure = 'offline'
+    await submit()
+    await alert.getByText(/Нет связи/).waitFor()
+    await page.reload()
+    await submit()
+    await page.waitForFunction(() => document.querySelector('textarea')?.value === '')
+    assert.deepEqual(attempts[beforeVoice], attempts[beforeVoice + 1])
+    assert.equal(decisions.length, 0)
+    await page
+      .locator('.response.mine')
+      .last()
+      .getByRole('button', { name: 'Редактировать сообщение' })
+      .click()
+    assert.equal(await input.getAttribute('aria-describedby'), 'voice-draft-hint')
+    await input.fill('')
+
+    const explain = page.getByRole('button', { name: 'Почему?', exact: true }).last()
+    const toolbar = explain.locator('..')
+    assert.deepEqual(
+      await toolbar
+        .getByRole('button')
+        .evaluateAll((buttons) =>
+          buttons.map((button) => button.getAttribute('aria-label') || button.textContent.trim()),
+        ),
+      ['Копировать сообщение', 'Поставить лайк', 'Поставить дизлайк', 'Почему?'],
+    )
+    const timestamp = await toolbar.locator('time').innerText()
+    assert.match(timestamp, /^\d{2}:\d{2}$/)
+    await page.reload()
+    assert.equal(await toolbar.locator('time').innerText(), timestamp)
+    await explain.click()
+    await page.getByText(explanation.data.steps[0], { exact: true }).waitFor()
+    assert.equal(await explain.getAttribute('aria-expanded'), 'true')
+    assert.deepEqual(explanationCalls, [lastDraft.traceId])
+    await explain.click()
+    assert.equal(await explain.getAttribute('aria-expanded'), 'false')
+
+    // History may lag behind the currentDraft returned with the conflict.
+    staleView = structuredClone(state)
+    state.activeDraft = { ...updated, version: 3, amount: '1200.00' }
+    await confirm.click()
+    await alert.getByText(/Черновик изменился/).waitFor()
+    await page.getByText('Симуляция · Черновик v3', { exact: true }).waitFor()
+    assert.equal(decisions.length, 1)
+    assert.equal(decisions[0].version, 2)
+    assert.equal(await confirm.count(), 0)
+    assert.equal(await cancel.count(), 0)
+    const currentCard = {
+      ...lastDraft,
+      messageId: randomUUID(),
+      traceId: randomUUID(),
+      data: { ...state.activeDraft },
+      actions: ['cancel'],
+    }
+    state.messages.push(currentCard)
+    await page.reload()
+    await cancel.waitFor()
+    assert.equal(await confirm.count(), 0)
+    currentCard.actions = ['confirm', 'cancel']
+    await page.reload()
+
+    failDecision = 'before'
+    await confirm.click()
+    await alert.getByText(/Нет связи/).waitFor()
+    await page.reload()
+    await cancel.click()
+    await alert.getByText(/предыдущего решения/).waitFor()
+    assert.equal(decisions.length, 2)
+    currentCard.actions = ['cancel']
+    await confirm.click()
+    await alert.getByText(/Действие больше недоступно/).waitFor()
+    assert.equal(await confirm.count(), 0)
+    assert.equal(decisions.length, 2)
+    currentCard.actions = ['confirm', 'cancel']
+    await page.reload()
+    await confirm.click()
+    await page.getByRole('heading', { name: 'Принят банком', exact: true }).waitFor()
+    assert.equal(await page.getByRole('heading', { name: 'Исполнен', exact: true }).count(), 0)
+    assert.equal(decisions[2].version, 3)
+    assert.deepEqual(decisions[1], decisions[2])
+    assert.notEqual(decisions[0].actionId, decisions[1].actionId)
+
+    await sendReply(
+      'Когда подавать декларацию?',
+      'legal_answer',
+      fixture('legal_answer'),
+      'Правовая справка получена.',
+    )
+    await page.locator('summary').last().click()
+    await page.getByRole('link', { name: 'Открыть источник' }).waitFor()
+    const legal = fixture('legal_answer')
+    const unsupported = 'Тезис без подтверждения'
+    nextReply = {
+      kind: 'legal_answer',
+      text: unsupported,
+      data: {
+        ...legal,
+        claims: [
+          ...legal.claims,
+          { text: unsupported, sourceIds: [legal.citations[0].id, 'missing'] },
+        ],
+      },
+    }
+    await input.fill('Покажи источники')
+    await submit()
+    await page.getByText(/Для части выводов недостаточно/).waitFor()
+    assert.equal(await page.getByText(unsupported, { exact: true }).count(), 0)
+    assert.equal(await page.getByText(legal.claims[0].text, { exact: true }).count(), 2)
+    await sendReply('Почему ты так решил?', 'explanation', explanation.data, explanation.data.steps[0])
+    await sendReply('Привет', 'assistant_text', {}, 'Здравствуйте!')
+    const anotherDraft = { ...original, draftId: randomUUID() }
+    nextReply = {
+      kind: 'draft',
+      data: anotherDraft,
+      actions: ['cancel'],
+      text: 'Следующий черновик.',
+    }
+    await input.fill('Создай ещё черновик')
+    await submit()
+    failDecision = 'after'
+    await cancel.click()
+    await page.getByRole('heading', { name: 'Отменён', exact: true }).waitFor()
+    assert.equal(decisions.length, 4)
+    assert.equal(decisions[3].decision, 'cancel')
+    assert.equal(await alert.count(), 0)
+
+    nextReply = {
+      kind: 'draft',
+      data: { ...original, draftId: randomUUID() },
+      actions: ['confirm'],
+      text: 'Новый черновик готов.',
+    }
+    await input.fill('Подготовь новый черновик')
+    await submit()
+    failDecision = 'lag'
+    await confirm.click()
+    await alert.getByText(/пока не появился в истории/).waitFor()
+    assert.equal(decisions.length, 5)
+    await confirm.click()
+    await confirm.waitFor({ state: 'hidden' })
+    assert.equal(await page.getByRole('heading', { name: 'Принят банком', exact: true }).count(), 2)
+    assert.equal(decisions.length, 5)
+    const accepted = state.messages.findLast((message) => message.kind === 'payment_status')
+    state.messages.push({
+      ...accepted,
+      messageId: randomUUID(),
+      traceId: randomUUID(),
+      text: 'Документ исполнен.',
+      data: { ...accepted.data, status: 'executed' },
+    })
+    await page.reload()
+    await page.getByRole('heading', { name: 'Исполнен', exact: true }).waitFor()
+    assert.equal(await page.getByRole('heading', { name: 'Принят банком', exact: true }).count(), 2)
     console.log(
-      'PASS · B2–B4 Web contract, retry, recovery, search, draft v2, forecast, deficit and reload',
+      'PASS · B2–B4, TL1 decision conflicts and recovery, trace explanations, legal citations and voice provenance',
     )
   } finally {
     await browser?.close()

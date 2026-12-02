@@ -1,6 +1,6 @@
 // Run against the built frontend with Playwright and a local Chromium browser.
-const { chromium } = require('playwright')
-const assert = require('node:assert/strict')
+import { chromium } from 'playwright'
+import assert from 'node:assert/strict'
 ;(async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true })
   try {
@@ -32,6 +32,13 @@ const assert = require('node:assert/strict')
       const c = JSON.parse(localStorage[k])
       c.activeDraft.version++
       c.activeDraft.amount = '1100.00'
+      const previous = c.messages.findLast((m) => m.kind === 'draft')
+      c.messages.push({
+        ...previous,
+        messageId: crypto.randomUUID(),
+        data: c.activeDraft,
+        actions: ['confirm'],
+      })
       localStorage[k] = JSON.stringify(c)
     })
     await btn('Подтвердить').click()
@@ -60,7 +67,7 @@ const assert = require('node:assert/strict')
     await page.getByText(/Операций нет/).waitFor()
     await send('-100')
     await page.getByText('Введите положительную сумму.').waitFor()
-    await page.getByRole('link', { name: 'Аналитика' }).click()
+    assert.equal(await page.getByRole('link', { name: 'Аналитика' }).count(), 0)
     await page.getByText('Ожидаемый остаток', { exact: true }).waitFor()
     await page.getByRole('link', { name: 'Документы' }).click()
     await page.getByLabel('Поиск документов').fill('xyz')

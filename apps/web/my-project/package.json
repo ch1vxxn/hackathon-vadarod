@@ -13,9 +13,10 @@
     "lint:oxlint": "oxlint . --fix",
     "lint:eslint": "eslint . --fix --cache",
     "format": "prettier --write --experimental-cli src/",
-    "test:demo": "node tests/demo.cjs",
-    "test:transport": "node tests/transport.cjs",
-    "test:voice": "node tests/voice.cjs",
+    "test:demo": "node tests/demo.mjs",
+    "test:transport": "node tests/transport.mjs",
+    "test:streaming": "node tests/streaming.mjs",
+    "test:voice": "node tests/voice.mjs",
     "voice:model": "node scripts/install-speech-model.mjs"
   },
   "dependencies": {
