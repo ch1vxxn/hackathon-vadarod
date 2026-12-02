@@ -554,22 +554,6 @@ nav a.router-link-active {
   max-width: 85%;
   align-self: flex-end;
 }
-.thinking-block {
-  padding: 10px 14px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 13px;
-}
-.thinking-block summary {
-  cursor: pointer;
-  font-weight: 600;
-}
-.thinking-block summary small {
-  margin-inline-start: 8px;
-  color: var(--muted);
-  font-weight: 400;
-}
-.thinking-block p,
 .streamed-answer p {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -985,6 +969,37 @@ small {
   font-weight: 600;
   color: var(--green);
   margin: 0 0 10px 8px;
+}
+@supports (background-clip: text) {
+  .thinking-shimmer {
+    background-image: linear-gradient(
+      45deg,
+      var(--green) 36%,
+      color-mix(in srgb, var(--green) 40%, #baffdf) 46%,
+      #d3ffeb 50%,
+      color-mix(in srgb, var(--green) 40%, #baffdf) 54%,
+      var(--green) 64%
+    );
+    background-size: 300% 270%;
+    background-clip: text;
+    color: transparent;
+    animation: bubi-thinking-shimmer 2s ease-in-out infinite;
+  }
+}
+@keyframes bubi-thinking-shimmer {
+  from {
+    background-position: 100% 0%;
+  }
+  to {
+    background-position: 0% 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thinking-shimmer {
+    animation: none;
+    color: var(--green);
+    background-image: none;
+  }
 }
 .assistant-presence .orb {
   --orb: 24px;

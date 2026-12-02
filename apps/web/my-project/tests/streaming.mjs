@@ -32,13 +32,16 @@ const backend = createServer(async (request, response) => {
   assert.equal(body.inputMode, 'text')
   assert.ok(request.headers.accept.includes('text/event-stream'))
   const traceId = randomUUID()
-  response.writeHead(200, {
-    'Content-Type': 'text/event-stream; charset=utf-8',
-    'X-Bubi-Trace-Id': traceId,
-    'Cache-Control': 'no-cache',
-  })
-  response.flushHeaders()
-  response.write(': connected\r\n\r\n')
+  const openStream = () => {
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'X-Bubi-Trace-Id': traceId,
+      'Cache-Control': 'no-cache',
+    })
+    response.flushHeaders()
+    response.write(': connected\r\n\r\n')
+  }
+  if (body.text !== 'Запрос без заголовков') openStream()
   const closed = once(response, 'close')
   requests.push({
     id,
@@ -92,68 +95,111 @@ const watchdog = setTimeout(() => {
 try {
   await vite.listen()
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH })
-  const page = await browser.newPage({ reducedMotion: 'reduce' })
+  const page = await browser.newPage({ reducedMotion: 'no-preference' })
   page.setDefaultTimeout(7000)
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal)
+    AbortSignal.timeout = (ms) => timeout(window.testShortTimeout ? 800 : ms)
+  })
   await page.goto(vite.resolvedUrls.local[0])
   const input = page.getByRole('textbox', { name: 'Сообщение Буби' })
   const send = page.getByRole('button', { name: 'Отправить', exact: true })
   const stop = page.getByRole('button', { name: 'Остановить генерацию' })
-  const thinking = page.locator('.thinking-block')
+  const thinking = page.getByText('Буби думает', { exact: true })
   const partial = page.locator('.streamed-answer')
   const submit = async (text) => {
     await input.fill(text)
     const dimensions = await send.boundingBox()
+    const count = requests.length
     await send.click()
     await stop.or(page.getByRole('alert')).waitFor()
     assert.equal(await stop.isVisible(), true, await page.getByRole('alert').allTextContents())
+    assert.equal(await send.count(), 0)
+    assert.equal(await input.inputValue(), '')
+    await thinking.waitFor()
+    await page.locator('.response.mine').getByText(text, { exact: true }).last().waitFor()
+    const stopDimensions = await stop.boundingBox()
     assert.deepEqual(
-      [(await stop.boundingBox()).width, (await stop.boundingBox()).height],
+      [stopDimensions.width, stopDimensions.height],
       [dimensions.width, dimensions.height],
     )
+    assert.equal(stopDimensions.width, stopDimensions.height)
+    while (requests.length === count) await new Promise((resolve) => setTimeout(resolve, 10))
     return requests.at(-1)
   }
 
-  const first = await submit('Первый вопрос')
-  await thinking.waitFor()
-  const frame = Buffer.from(
-    'event: thinking_summary\r\ndata: {"text":"Подбор","mode":"replace"}\r\n\r\n',
+  const beforeHeaders = await submit('Запрос без заголовков')
+  assert.equal(beforeHeaders.response.headersSent, false)
+  const style = await thinking.evaluate((element) => {
+    const css = getComputedStyle(element)
+    const animation = element.getAnimations()[0]
+    animation.pause()
+    animation.currentTime = 0
+    const from = getComputedStyle(element).backgroundPosition
+    // At an iteration boundary an infinite animation starts over.
+    animation.currentTime = 1999
+    const to = getComputedStyle(element).backgroundPosition
+    return {
+      gradient: css.backgroundImage,
+      clip: css.backgroundClip,
+      duration: animation.effect.getTiming().duration,
+      iterations: animation.effect.getTiming().iterations === Infinity,
+      from,
+      to,
+    }
+  })
+  assert.match(style.gradient, /^linear-gradient\(45deg/)
+  assert.equal(style.clip, 'text')
+  assert.equal(style.duration, 2000)
+  assert.equal(style.iterations, true)
+  assert.equal(style.from, '100% 0%')
+  const [endX, endY] = style.to.split(' ').map(Number.parseFloat)
+  assert.ok(endX < 1 && endY > 99)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal(
+    await thinking.evaluate((element) => getComputedStyle(element).animationName),
+    'none',
   )
-  const split = frame.indexOf(Buffer.from('П')) + 1
+  await stop.click()
+  await beforeHeaders.closed
+  assert.equal(beforeHeaders.response.writableEnded, false)
+  await send.waitFor()
+  await thinking.waitFor({ state: 'hidden' })
+  assert.equal(await page.getByRole('alert').count(), 0)
+
+  const first = await submit('Первый вопрос')
+  const frame = Buffer.from('event: token\r\ndata: {"text":"Часть"}\r\n\r\n')
+  const split = frame.indexOf(Buffer.from('Ч')) + 1
   first.response.write(frame.subarray(0, split))
   first.response.write(frame.subarray(split, frame.length - 1))
   first.response.write(frame.subarray(frame.length - 1))
-  await thinking.getByText('Подбор', { exact: true }).waitFor()
-  sendEvent(first.response, 'thinking_summary', { text: ' ответа', mode: 'append' })
-  sendEvent(first.response, 'reasoning_content', { text: 'секретная цепочка' })
-  await thinking.getByText('Подбор ответа', { exact: true }).waitFor()
-  assert.equal(await page.getByText('секретная цепочка').count(), 0)
-  await thinking.locator('summary').click()
-  await thinking.getByText('Подбор ответа').waitFor({ state: 'hidden' })
-  await thinking.locator('summary').click()
-  await thinking.getByText('Подбор ответа').waitFor()
-  sendEvent(first.response, 'token', { text: 'Часть' })
   await partial.getByText('Часть', { exact: true }).waitFor()
+  sendEvent(first.response, 'thinking_summary', { text: 'Подбор ответа', mode: 'append' })
+  sendEvent(first.response, 'reasoning_content', { text: 'секретная цепочка' })
   sendEvent(first.response, 'token', { text: ' ответа' })
   await partial.getByText('Часть ответа', { exact: true }).waitFor()
+  assert.equal(await page.getByText('Подбор ответа', { exact: true }).count(), 0)
+  assert.equal(await page.getByText('секретная цепочка', { exact: true }).count(), 0)
   await stop.click()
   await first.closed
   assert.equal(first.response.writableEnded, false)
+  sendEvent(first.response, 'token', { text: 'Опоздавший ответ' })
   await send.waitFor()
-  await thinking.getByText('Остановлено').waitFor()
+  await thinking.waitFor({ state: 'hidden' })
   assert.equal(await page.getByRole('alert').count(), 0)
 
   const second = await submit('Первый вопрос')
   assert.equal(second.id, first.id)
   assert.notEqual(second.body.clientMessageId, first.body.clientMessageId)
   await page.keyboard.press('Enter')
-  assert.equal(requests.length, 2)
-  sendEvent(second.response, 'thinking_summary', { text: 'Подготовка ответа', mode: 'replace' })
+  assert.equal(requests.length, 3)
   sendEvent(second.response, 'token', { text: 'Полный' })
   await partial.getByText('Полный', { exact: true }).waitFor()
   second.finish('Полный ответ')
-  await thinking.getByText('Завершено').waitFor()
+  await thinking.waitFor({ state: 'hidden' })
   await page.locator('.response').getByText('Полный ответ', { exact: true }).waitFor()
   await partial.getByText('Часть ответа', { exact: true }).waitFor()
+  assert.equal(await page.getByText('Опоздавший ответ', { exact: true }).count(), 0)
 
   const third = await submit('Запрос перед переходом')
   sendEvent(third.response, 'token', { text: 'Останется в первом диалоге' })
@@ -167,22 +213,32 @@ try {
   await page.getByRole('alert').getByText('Не удалось завершить генерацию.').waitFor()
   await send.waitFor()
   assert.equal(await input.inputValue(), 'Другой диалог')
+  await page.evaluate(() => {
+    window.testShortTimeout = true
+  })
   const fifth = await submit('Другой диалог')
   assert.equal(fifth.body.clientMessageId, fourth.body.clientMessageId)
-  fifth.response.end()
-  await page.getByRole('alert').getByText('Поток ответа прервался.').waitFor()
+  fifth.response.destroy()
+  await page
+    .getByRole('alert')
+    .getByText(/Нет связи|Поток ответа прервался|слишком долго/)
+    .waitFor()
+  await thinking.waitFor({ state: 'hidden' })
 
+  await page.evaluate(() => {
+    window.testShortTimeout = false
+  })
   const sixth = await submit('Переход через историю')
   sendEvent(sixth.response, 'token', { text: 'Ответ из второго диалога' })
   await partial.getByText('Ответ из второго диалога').waitFor()
   await page.getByRole('button', { name: 'История диалогов' }).click()
-  await page.getByRole('button', { name: 'Первый вопрос', exact: true }).click()
+  await page.getByRole('button', { name: 'Запрос без заголовков', exact: true }).click()
   await sixth.closed
   await partial.getByText('Останется в первом диалоге').waitFor()
   assert.equal(await partial.getByText('Ответ из второго диалога').count(), 0)
   await page.reload()
   await partial.getByText('Часть ответа', { exact: true }).waitFor()
-  await thinking.getByText('Завершено').waitFor()
+  await thinking.waitFor({ state: 'hidden' })
   console.log('Streaming, cancellation through proxy, generation retry and history passed')
 } finally {
   clearTimeout(watchdog)

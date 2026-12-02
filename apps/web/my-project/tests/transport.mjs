@@ -201,6 +201,15 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
       return json(reply)
     })
 
+    await page.addInitScript(() => {
+      const set = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key, value) {
+        if (window.testPendingWriteFailure && key.includes(':pending:')) {
+          throw new DOMException('Storage full', 'QuotaExceededError')
+        }
+        set.call(this, key, value)
+      }
+    })
     await page.goto(origin)
     const input = page.getByRole('textbox', { name: 'Сообщение Буби' })
     const submit = () => page.getByRole('button', { name: 'Отправить', exact: true }).click()
@@ -222,6 +231,15 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     assert.equal(creates, 1)
     assert.equal(state.messages.length, 2)
     assert.equal(state.messages[0].traceId, state.messages[1].traceId)
+
+    await page.evaluate(() => { window.testPendingWriteFailure = true })
+    await input.fill('Текст сохранится при локальной ошибке')
+    await submit()
+    await alert.waitFor()
+    assert.equal(await input.inputValue(), 'Текст сохранится при локальной ошибке')
+    assert.equal(attempts.length, 2)
+    assert.equal(await page.getByText('Буби думает', { exact: true }).count(), 0)
+    await page.evaluate(() => { window.testPendingWriteFailure = false })
 
     for (const [failure, message] of [
       [400, /не смог принять запрос/],
@@ -356,6 +374,8 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     const approve = async () => {
       if (!(await code.count())) await confirm.click()
       await code.fill('123456')
+      assert.equal(await code.evaluate((field) => getComputedStyle(field).borderTopWidth), '1px')
+      assert.equal(await code.evaluate((field) => getComputedStyle(field).borderTopStyle), 'solid')
       await page.getByRole('button', { name: 'Подтвердить платёж', exact: true }).click()
     }
     const cancel = page.getByRole('button', { name: 'Отменить', exact: true })

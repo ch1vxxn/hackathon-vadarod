@@ -122,6 +122,7 @@ export type GenerationDelta =
   | { type: 'token'; text: string }
 export interface GenerationStream {
   signal: AbortSignal
+  accepted(): void
   start(traceId: string): void
   update(event: GenerationDelta): void
 }

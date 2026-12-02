@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Callable
 from typing import cast
@@ -6,6 +7,8 @@ from uuid import uuid4
 import httpx
 import pytest
 from sqlalchemy import func, select
+from starlette.types import Message as ASGIMessage
+from starlette.types import Receive, Scope, Send
 
 from app.local_chat import LocalChat
 from app.main import app
@@ -33,6 +36,77 @@ async def send(
     )
     assert response.status_code == 200
     return response
+
+
+async def test_web_disconnect_cancels_model_and_rolls_back_turn(
+    client: httpx.AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
+    auth = headers()
+    url = await create(client, auth)
+    model_started = asyncio.Event()
+    disconnect = asyncio.Event()
+    model_cancelled = asyncio.Event()
+
+    async def blocked_model(request: httpx.Request) -> httpx.Response:
+        model_started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            model_cancelled.set()
+            raise
+        raise AssertionError("The model request should be cancelled")
+
+    async def disconnecting_app(scope: Scope, receive: Receive, send: Send) -> None:
+        body_received = False
+
+        async def receive_with_disconnect() -> ASGIMessage:
+            nonlocal body_received
+            if body_received:
+                await disconnect.wait()
+                return {"type": "http.disconnect"}
+            message = await receive()
+            body_received = not message.get("more_body", False)
+            return message
+
+        await app(scope, receive_with_disconnect, send)
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(blocked_model)) as model_http,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(disconnecting_app), base_url="http://test"
+        ) as browser,
+    ):
+        app.state.chat_model = LocalChat(model_http, "http://localhost:1234/v1", "test")
+        body = {
+            "clientMessageId": str(uuid4()),
+            "text": "Объясни, что такое кассовый разрыв",
+            "channel": "WEB",
+        }
+        try:
+            async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                pending = tasks.create_task(
+                    browser.post(
+                        f"{url}/messages",
+                        json=body,
+                        headers={
+                            **auth,
+                            "Accept": "text/event-stream, application/json;q=0.9",
+                        },
+                    )
+                )
+                await model_started.wait()
+                disconnect.set()
+                await model_cancelled.wait()
+            assert pending.result().status_code == 499
+        finally:
+            app.state.chat_model = None
+
+    history = await client.get(url, headers=auth)
+    assert history.json()["messages"] == []
+    # The same clientMessageId can be retried after rollback.
+    retried = await client.post(f"{url}/messages", json=body, headers=auth)
+    assert retried.status_code == 200
+    assert len((await client.get(url, headers=auth)).json()["messages"]) == 2
 
 
 async def test_greeting_keeps_bank_followup_and_explicitly_declines_unsupported_operation(

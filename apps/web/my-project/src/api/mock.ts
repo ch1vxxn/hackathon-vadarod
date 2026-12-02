@@ -45,8 +45,9 @@ export const adapter: Adapter = {
   async read(id) {
     return read(id)
   },
-  async send(id, clientMessageId, text) {
+  async send(id, clientMessageId, text, _inputMode, _draftRef, stream) {
     const c = read(id)
+    stream?.accepted()
     if (c.replies[clientMessageId]) return c.replies[clientMessageId]
     const user: Message<'user_text'> = {
       messageId: clientMessageId,

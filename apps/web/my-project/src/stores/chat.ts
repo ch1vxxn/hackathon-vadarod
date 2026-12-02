@@ -27,10 +27,8 @@ type Turn = {
   anchor?: string
   traceId: string
   text: string
-  summary: string
   answer: string
   phase: Exclude<GenerationPhase, 'idle'>
-  stopped?: boolean
 }
 type TranscriptItem =
   | { id: string; message: Message; index: number }
@@ -61,9 +59,10 @@ export const useChat = defineStore('chat', () => {
   let streamController: AbortController | undefined
   let sending: Promise<void> | undefined
   const generationPhase = computed(() => streamingTurn.value?.phase ?? 'idle')
-  const canStop = computed(
+  const thinking = computed(
     () => generationPhase.value === 'thinking' || generationPhase.value === 'streaming',
   )
+  const canStop = computed(() => thinking.value && streamController !== undefined)
   const canSwitch = computed(() => !busy.value || canStop.value)
   const transcript = computed<TranscriptItem[]>(() => {
     const items: TranscriptItem[] = messages.value.map((message, index) => ({
@@ -79,12 +78,14 @@ export const useChat = defineStore('chat', () => {
         (item) =>
           'message' in item &&
           item.message.role === 'assistant' &&
+          turn.traceId &&
           item.message.traceId === turn.traceId,
       )
       const prompt = items.findIndex(
         (item) =>
           'message' in item &&
           item.message.role === 'user' &&
+          turn.traceId &&
           item.message.traceId === turn.traceId,
       )
       const anchor = items.findIndex((item) => item.id === turn.anchor)
@@ -121,10 +122,14 @@ export const useChat = defineStore('chat', () => {
   })
   const errorTraceId = ref('')
   function saveComposer() {
-    localStorage.setItem(
-      scope + 'input:' + current.value,
-      JSON.stringify({ text: input.value, mode: inputMode.value }),
-    )
+    try {
+      localStorage.setItem(
+        scope + 'input:' + current.value,
+        JSON.stringify({ text: input.value, mode: inputMode.value }),
+      )
+    } catch {
+      // The visible draft is still available when browser storage is full.
+    }
   }
   watch(input, saveComposer, { flush: 'sync' })
   function setComposer(text: string, mode: InputMode) {
@@ -132,8 +137,7 @@ export const useChat = defineStore('chat', () => {
     input.value = text
     saveComposer()
   }
-  function select(id: string) {
-    const draft = readComposer(id)
+  function select(id: string, draft = readComposer(id)) {
     current.value = id
     localStorage.setItem(scope + 'selected', JSON.stringify(id))
     setComposer(draft.text, draft.mode)
@@ -229,7 +233,8 @@ export const useChat = defineStore('chat', () => {
     }
   }
   async function send() {
-    const text = input.value.trim()
+    const original = input.value
+    const text = original.trim()
     if (busy.value || !text) return
     const mode = inputMode.value
     sending = run(async () => {
@@ -238,9 +243,7 @@ export const useChat = defineStore('chat', () => {
         const existing = current.value
         if (!existing) {
           const { conversationId } = await api.create()
-          setComposer('', 'text')
-          select(conversationId)
-          setComposer(text, mode)
+          select(conversationId, { text: original, mode })
           remember(conversationId, text)
         }
         const id = current.value
@@ -270,47 +273,48 @@ export const useChat = defineStore('chat', () => {
             : { text, id: uid(), inputMode, draftRef, sentAt: new Date().toISOString() }
         localStorage.setItem(scope + key, JSON.stringify(attempt))
         const controller = new AbortController()
-        streamController = controller
         const previousTurn = savedTurns.value[id]?.find((turn) => turn.id === attempt.id)
         const anchor = previousTurn ? previousTurn.anchor : transcript.value.at(-1)?.id
+        let accepted = false
         let reply: Message
         try {
           reply = await api.send(id, attempt.id, text, inputMode, attempt.draftRef, {
             signal: controller.signal,
-            start(traceId) {
+            accepted() {
+              accepted = true
+              if (!attempt.draftRef) streamController = controller
               streamingTurn.value = {
                 id: attempt.id,
                 anchor,
-                traceId,
+                traceId: '',
                 text,
                 phase: 'thinking',
-                summary: '',
                 answer: '',
               }
+              setComposer('', 'text')
+            },
+            start(traceId) {
+              if (streamingTurn.value && !controller.signal.aborted)
+                streamingTurn.value.traceId = traceId
             },
             update(event) {
               const turn = streamingTurn.value
-              if (!turn || controller.signal.aborted) return
-              if (event.type === 'thinking_summary') {
-                turn.summary = event.mode === 'append' ? turn.summary + event.text : event.text
-              } else {
-                turn.phase = 'streaming'
-                turn.answer += event.text
-              }
+              if (!turn || controller.signal.aborted || event.type !== 'token') return
+              turn.phase = 'streaming'
+              turn.answer += event.text
             },
           })
+          controller.signal.throwIfAborted()
         } catch (error) {
           const turn = streamingTurn.value
-          if (turn) {
-            const stopped = controller.signal.aborted
-            saveTurn(id, attempt.id, { ...turn, phase: stopped ? 'completed' : 'error', stopped })
-            streamingTurn.value = undefined
-            if (stopped) {
-              localStorage.removeItem(scope + key)
-              setComposer('', 'text')
-              return
-            }
+          streamingTurn.value = undefined
+          if (controller.signal.aborted) {
+            if (turn) saveTurn(id, attempt.id, { ...turn, phase: 'completed' })
+            localStorage.removeItem(scope + key)
+            return
           }
+          if (turn?.traceId) saveTurn(id, attempt.id, { ...turn, phase: 'error' })
+          if (accepted) setComposer(original, mode)
           if (error instanceof ApiError && error.status === 409) {
             localStorage.removeItem(scope + key)
             if (attempt.draftRef) await reload()
@@ -323,18 +327,22 @@ export const useChat = defineStore('chat', () => {
         } finally {
           streamController = undefined
         }
-        rememberTime(reply)
-        if (streamingTurn.value) {
+        const turn = streamingTurn.value
+        streamingTurn.value = undefined
+        if (turn) {
           saveTurn(id, attempt.id, {
-            ...streamingTurn.value,
+            ...turn,
+            traceId: reply.traceId,
             phase: 'completed',
             answer: reply.text,
           })
-          streamingTurn.value = undefined
         } else if (previousTurn) {
           saveTurn(id, attempt.id)
         }
+        rememberTime(reply)
         await reload()
+        if (messages.value.some((message) => message.messageId === reply.messageId))
+          saveTurn(id, attempt.id)
         const userMessage = messages.value.find(
           (message) =>
             message.role === 'user' &&
@@ -348,7 +356,6 @@ export const useChat = defineStore('chat', () => {
           localStorage.setItem(scope + 'voiceMessages', JSON.stringify(voiceMessages.value))
         }
         localStorage.removeItem(scope + key)
-        setComposer('', 'text')
         return
       }
     })
@@ -527,6 +534,7 @@ export const useChat = defineStore('chat', () => {
     messages,
     transcript,
     generationPhase,
+    thinking,
     canStop,
     canSwitch,
     sentTimes,

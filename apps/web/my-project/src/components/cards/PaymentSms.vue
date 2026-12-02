@@ -77,7 +77,20 @@ function confirm() {
 
 <style scoped>
 .sms form, .sms label { display: grid; gap: .5rem; }
-.sms input { width: 9rem; font: inherit; letter-spacing: .2em; padding: .5rem; }
+.sms input {
+  width: 9rem;
+  padding: .5rem .65rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 72%, var(--line));
+  border-radius: .65rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  letter-spacing: .2em;
+}
+.sms input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 .sms-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .sms button { border: 1px solid currentColor; border-radius: .75rem; padding: .5rem .85rem; }
 .sms button:disabled { opacity: .55; }

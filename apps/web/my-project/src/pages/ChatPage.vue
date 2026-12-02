@@ -287,18 +287,6 @@ function removeAttachment() {
             <article v-if="item.showPrompt" class="response mine">
               <p class="message-bubble">{{ item.turn.text }}</p>
             </article>
-            <details class="thinking-block response" open>
-              <summary>
-                Thinking
-                <small v-if="item.turn.stopped && item.showAnswer">Остановлено</small>
-                <small v-else-if="item.turn.phase === 'completed' || !item.showAnswer"
-                  >Завершено</small
-                >
-                <small v-else-if="item.turn.phase === 'stopping'">Остановка…</small>
-                <small v-else-if="item.turn.phase === 'error'">Прервано</small>
-              </summary>
-              <p v-if="item.turn.summary" aria-live="polite">{{ item.turn.summary }}</p>
-            </details>
             <article v-if="item.showAnswer && item.turn.answer" class="response streamed-answer">
               <small class="byline"><i></i>BUBI</small>
               <p>{{ item.turn.answer }}</p>
@@ -311,12 +299,12 @@ function removeAttachment() {
         />
       </div>
       <div class="composer-wrap">
-        <div v-if="!empty" class="assistant-presence">
-          <BubiOrb :state="lastState" /><span>{{ chat.busy ? 'Буби думает…' : 'Буби' }}</span>
+        <div v-if="chat.thinking" class="assistant-presence" role="status">
+          <span class="thinking-shimmer">Буби думает</span>
         </div>
-        <p v-if="chat.busy && chat.generationPhase === 'idle'" role="status" class="feedback">
-          Буби обрабатывает запрос…
-        </p>
+        <div v-else-if="!empty && !chat.busy" class="assistant-presence">
+          <BubiOrb :state="lastState" /><span>Буби</span>
+        </div>
         <p v-if="chat.error" role="alert" class="notice">
           {{ chat.error }}
           <small v-if="chat.errorTraceId">Trace ID · {{ chat.errorTraceId }}</small>
@@ -368,10 +356,9 @@ function removeAttachment() {
               >
                 <Mic /></button
               ><button
-                v-if="chat.canStop || chat.generationPhase === 'stopping'"
+                v-if="chat.canStop"
                 type="button"
                 class="send stop"
-                :disabled="chat.generationPhase === 'stopping'"
                 aria-label="Остановить генерацию"
                 @click="chat.stop"
               >

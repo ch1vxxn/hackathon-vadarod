@@ -236,13 +236,18 @@ async function readResponse(res: Response, missingMessage?: string): Promise<unk
   return data
 }
 
-async function readGeneration(res: Response, stream: GenerationStream): Promise<Message> {
+async function readGeneration(
+  res: Response,
+  stream: GenerationStream,
+  refreshTimeout: () => void,
+): Promise<Message> {
   const traceId = res.headers.get('X-Bubi-Trace-Id')
   if (!res.body || !traceId) invalidResponse()
   stream.start(traceId)
   for await (const frame of readEvents(res.body)) {
     stream.signal.throwIfAborted()
     if (!['thinking_summary', 'token', 'done', 'error'].includes(frame.event)) continue
+    refreshTimeout()
     const data = parseJSON(frame.data)
     if (!object(data)) invalidResponse()
     switch (frame.event) {
@@ -281,13 +286,18 @@ async function request(
   missingMessage?: string,
   stream?: GenerationStream,
 ): Promise<unknown> {
-  const timeout = AbortSignal.timeout(20000)
   const deadline = new AbortController()
+  let timeout = AbortSignal.timeout(20000)
   const expire = () => deadline.abort(timeout.reason)
   timeout.addEventListener('abort', expire, { once: true })
+  const refreshTimeout = () => {
+    timeout.removeEventListener('abort', expire)
+    timeout = AbortSignal.timeout(20000)
+    timeout.addEventListener('abort', expire, { once: true })
+  }
   const signal = stream ? AbortSignal.any([stream.signal, deadline.signal]) : deadline.signal
   try {
-    const res = await fetch(baseURL + path, {
+    const pending = fetch(baseURL + path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         Accept: stream ? 'text/event-stream, application/json;q=0.9' : 'application/json',
@@ -296,11 +306,14 @@ async function request(
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     })
+    stream?.accepted()
+    const res = await pending
+    stream?.signal.throwIfAborted()
     const mediaType = res.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase()
     if (stream && res.ok && mediaType === 'text/event-stream') {
-      timeout.removeEventListener('abort', expire)
+      refreshTimeout()
       try {
-        return await readGeneration(res, stream)
+        return await readGeneration(res, stream, refreshTimeout)
       } catch (error) {
         deadline.abort()
         throw error
