@@ -161,16 +161,35 @@ class DemoSalary(DemoRecipient):
     amount: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
 
 
+class DemoTax(DemoRecipient):
+    unp: str = Field(pattern=r"^\d{9}$")
+    bic: str
+    code: str
+    year: int
+    quarter: int = Field(ge=1, le=4)
+
+    @property
+    def purpose(self) -> str:
+        return (
+            f"Тестовый подоходный налог ИП за {self.quarter} квартал "
+            f"{self.year} года. Код платежа {self.code}."
+        )
+
+
 class DemoDisbursements(BaseModel):
     signer_id: int
     personal: DemoRecipient
+    tax: DemoTax | None = None
     payroll_iban: str = Field(pattern=r"^BY[0-9]{2}[A-Z0-9]{24}$")
     payroll_period: str
     payroll: list[DemoSalary] = Field(min_length=1)
 
     @property
     def accounts(self) -> set[str]:
-        return {self.personal.iban, *(employee.iban for employee in self.payroll)}
+        accounts = {self.personal.iban, *(employee.iban for employee in self.payroll)}
+        if self.tax:
+            accounts.add(self.tax.iban)
+        return accounts
 
 
 class FixtureClient(ClientProfile):

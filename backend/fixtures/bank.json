@@ -30,6 +30,15 @@
           "name": "Александр Васин (личный счёт)",
           "iban": "BY58BPSB30129026000000000001"
         },
+        "tax": {
+          "name": "Бюджет (симулятор)",
+          "iban": "BY74BPSB30129026000000000004",
+          "unp": "000000000",
+          "bic": "BPSBBY2X",
+          "code": "DEMO-PIT",
+          "year": 2026,
+          "quarter": 4
+        },
         "payroll_iban": "BY31BPSB30129026000000000099",
         "payroll_period": "2026-11",
         "payroll": [

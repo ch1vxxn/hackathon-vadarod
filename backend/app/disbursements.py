@@ -13,7 +13,7 @@ from app.payment_input import IBAN, parse_payment
 from app.payment_workflow import CENT, PENDING, active_draft, draft_view
 from app.schemas import DemoDisbursements, FixtureClient
 
-Operation = Literal["payroll", "personal"]
+Operation = Literal["payroll", "personal", "tax"]
 REGISTER_ATTRIBUTE = "BUBI_PAYROLL_REGISTER"
 _PAYROLL = re.compile(
     r"\b(?:выплат|перевед|начисл|оплат|подготов)\w*[^.!?]*\bзарплат\w*"
@@ -21,6 +21,17 @@ _PAYROLL = re.compile(
 _PERSONAL = re.compile(
     r"\b(?:перевес|перевед|перечисл|перевод|вывест|вывод|вывед)\w*[^.!?]*"
     r"\b(?:себе|на\s+(?:(?:свой|свою|мой|мою)\s+)?(?:личн\w*\s+(?:сч[её]т|карт\w*)|(?:свой|свою|мой|мою)\s+(?:сч[её]т|карт\w*)))\b"
+)
+
+_TAX = re.compile(
+    r"\b(?:уплат|заплат|оплат|перевед|перечисл|подготов)\w*[^.!?]*"
+    r"\b(?:налог\w*|подоходн\w*|ндс|нпд|усн|фсзн)\b"
+)
+_OTHER_TAX = re.compile(
+    r"\b(?:ндс|нпд|усн|фсзн|един\w+\s+налог\w*|профессиональн\w+\s+доход\w*)\b"
+)
+_TAX_PERIOD = re.compile(
+    r"\bза\s+(?:(?P<quarter>[1-4])(?:-й)?\s+квартал\w*(?:\s+(?P<year>20\d{2}))?)\b"
 )
 
 
@@ -72,6 +83,8 @@ async def disbursement_reply(
         explicit = "payroll"
     elif _PERSONAL.search(command):
         explicit = "personal"
+    elif _TAX.search(command):
+        explicit = "tax"
 
     previous = conversation.payment_context or {}
     pending = previous.get("disbursement")
@@ -79,7 +92,7 @@ async def disbursement_reply(
     selected = request.account_position is not None
     if (
         explicit is None
-        and pending not in {"payroll", "personal"}
+        and pending not in {"payroll", "personal", "tax"}
         and request.intent != "edit"
     ):
         return None
@@ -92,7 +105,7 @@ async def disbursement_reply(
         and not explicit
     )
     operation = explicit or (card.operation if card and edit else pending)
-    if operation not in {"payroll", "personal"}:
+    if operation not in {"payroll", "personal", "tax"}:
         return None
     if not (
         explicit
@@ -126,6 +139,27 @@ async def disbursement_reply(
             "Для этого клиента демосценарий пока недоступен.",
             code="UNSUPPORTED_OPERATION",
         )
+    tax = config.tax if operation == "tax" else None
+    if operation == "tax":
+        if tax is None:
+            return reply(
+                "Для клиента нет тестовых бюджетных реквизитов.",
+                code="UNSUPPORTED_OPERATION",
+            )
+        if _OTHER_TAX.search(command):
+            return reply(
+                "В демо доступен подоходный налог ИП.", code="UNSUPPORTED_OPERATION"
+            )
+        period = _TAX_PERIOD.search(command)
+        if re.search(r"\bза\s", command) and (
+            period is None
+            or int(period["quarter"]) != tax.quarter
+            or (period["year"] and int(period["year"]) != tax.year)
+        ):
+            return reply(
+                f"В демо доступна уплата за {tax.quarter} квартал {tax.year} года.",
+                code="TAX_PERIOD_UNAVAILABLE",
+            )
     if request.currency not in {None, "BYN"}:
         return reply("Для этой операции укажите сумму в BYN.", missing=["amount"])
     retained = previous if pending == operation and not edit else {}
@@ -146,6 +180,17 @@ async def disbursement_reply(
     supplied = set(re.findall(rf"\b{IBAN}\b", text.upper()))
     if operation == "personal":
         supplied.discard(config.personal.iban)
+    if tax:
+        # A destination supplied in the request must match the budget fixture.
+        for iban in re.findall(
+            rf"\bна\s+(?:сч[её]т\s+)?({IBAN})\b", text, re.IGNORECASE
+        ):
+            if iban.upper() != tax.iban:
+                return reply(
+                    "Указанный IBAN не совпадает с тестовым бюджетным счётом.",
+                    code="INVALID_RECIPIENT",
+                )
+        supplied.discard(tax.iban)
     if len(supplied) > 1:
         return reply("Укажите один расчётный счёт списания.", missing=["payerAccount"])
     try:
@@ -204,7 +249,10 @@ async def disbursement_reply(
         }
         if amount is None or not CENT <= amount < Decimal(10**13):
             return reply(
-                "Укажите положительную сумму перевода в BYN.", missing=["amount"]
+                f"Укажите сумму подоходного налога за {tax.quarter} квартал {tax.year} года в BYN."
+                if tax
+                else "Укажите положительную сумму перевода в BYN.",
+                missing=["amount"],
             )
         if not isinstance(payer, str) or payer not in accounts:
             message = reply(
@@ -226,17 +274,27 @@ async def disbursement_reply(
         )
 
     payroll = operation == "payroll"
+    recipient = tax or config.personal
+    if tax:
+        purpose = tax.purpose
+        title = (
+            f"Подготовил уплату подоходного налога на {amount:.2f} BYN в симуляторе."
+        )
+    elif payroll:
+        purpose = payroll_purpose(config)
+        title = f"Ведомость за {config.payroll_period}, сотрудников: {len(config.payroll)}. К выплате {amount:.2f} BYN."
+    else:
+        purpose = "Перевод ИП на подтверждённый личный счёт"
+        title = f"Подготовил перевод {amount:.2f} BYN на личный счёт ИП."
     details = DraftDetails(
         amount=amount.quantize(CENT),
         currency="BYN",
         payerAccount=payer,
-        recipientName="Зарплатная ведомость" if payroll else config.personal.name,
-        recipientAccount=config.payroll_iban if payroll else config.personal.iban,
-        recipientUnp=str(client.profile["unp"]),
-        recipientBic=str(client.profile["branch"]["bic"]),
-        purpose=payroll_purpose(config)
-        if payroll
-        else "Перевод ИП на подтверждённый личный счёт",
+        recipientName="Зарплатная ведомость" if payroll else recipient.name,
+        recipientAccount=config.payroll_iban if payroll else recipient.iban,
+        recipientUnp=tax.unp if tax else str(client.profile["unp"]),
+        recipientBic=tax.bic if tax else str(client.profile["branch"]["bic"]),
+        purpose=purpose,
         availableBalance=balance.balance,
         operation=operation,
         payrollRegisterId=config.payroll_period if payroll else None,
@@ -269,11 +327,7 @@ async def disbursement_reply(
         traceId=trace,
         role="assistant",
         kind="draft",
-        text=(
-            f"Ведомость за {config.payroll_period}, сотрудников: {len(config.payroll)}. К выплате {amount:.2f} BYN."
-            if payroll
-            else f"Подготовил перевод {amount:.2f} BYN на личный счёт ИП."
-        ),
+        text=title,
         data=draft_view(draft).model_dump(mode="json"),
         actions=["confirm", "cancel"],
     )
