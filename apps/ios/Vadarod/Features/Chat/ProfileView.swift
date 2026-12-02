@@ -21,13 +21,12 @@ struct ProfileView: View {
                         .overlay(Circle().stroke(palette.glassBorder, lineWidth: 1))
                         .accessibilityHidden(true)
 
-                    Text("Демо-сессия BUBI")
+                    Text(DemoSettings.allowsConnectionEditing ? "Демо-сессия BUBI" : "Сеанс BUBI")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(palette.text)
                         .multilineTextAlignment(.center)
 
-                    Text(model.settings.url?.host ?? "Сервер не настроен")
-                    Text(model.conversation.map { "Диалог · " + $0.conversationId } ?? "Диалог не загружен")
+                    Text(model.conversation != nil && !model.offline ? "Подключено" : "Подключение недоступно")
                         .font(.subheadline)
                         .foregroundStyle(palette.textSecondary)
                         .multilineTextAlignment(.center)

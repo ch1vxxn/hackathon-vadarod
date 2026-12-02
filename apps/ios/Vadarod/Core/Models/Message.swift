@@ -25,6 +25,17 @@ struct Message: Decodable, Identifiable, Sendable {
         }
     }
 
+    init(localID: String, text: String, traceId: String? = nil) {
+        messageId = localID
+        role = "user"
+        kind = "user_text"
+        self.text = text
+        self.traceId = traceId
+        actions = []
+        data = .object([:])
+        payload = .user
+    }
+
     private enum Keys: String, CodingKey { case messageId, traceId, role, kind, text, data, actions }
 
     init(from decoder: Decoder) throws {

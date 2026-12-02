@@ -5,6 +5,22 @@ import CryptoKit
 struct DemoSettings: Equatable, Sendable {
     var address, conversationID, token: String
 
+    static let allowsConnectionEditing: Bool = {
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if environment["BUBI_EDIT_CONNECTION"] == "1" { return true }
+        #if targetEnvironment(simulator)
+        return environment["BUBI_FIXTURE_TOKEN"] != nil
+        #else
+        return false
+        #endif
+        #else
+        return false
+        #endif
+    }()
+
+    var hasConnection: Bool { url != nil && !token.isEmpty }
+
     static func load() -> Self {
         #if DEBUG && targetEnvironment(simulator)
         let env = ProcessInfo.processInfo.environment

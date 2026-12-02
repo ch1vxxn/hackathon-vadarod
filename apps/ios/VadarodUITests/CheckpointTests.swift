@@ -42,7 +42,7 @@ final class CheckpointTests: XCTestCase {
         XCTAssertTrue(profile.waitForExistence(timeout: 5))
         profile.tap()
         XCTAssertTrue(app.navigationBars["Профиль"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Демо-сессия BUBI"].exists)
+        XCTAssertTrue(app.staticTexts["Сеанс BUBI"].exists)
         app.buttons["Закрыть"].tap()
         XCTAssertTrue(history.waitForExistence(timeout: 5))
     }

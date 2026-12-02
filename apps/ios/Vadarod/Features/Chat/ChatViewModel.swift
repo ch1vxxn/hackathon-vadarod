@@ -29,6 +29,9 @@ final class ChatViewModel {
     var awaitingPayment: Bool { uncertainPayment != nil }
     private var context: ModelContext?
     private var pendingMessage: APIClient.Outgoing?
+    private(set) var outgoingPreview: Message?
+    private var localUserIDs: [String: String] = [:]
+    private(set) var historyNeedsRefresh = false
     private var busy = false
     private var isConnecting = false
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
@@ -41,6 +44,19 @@ final class ChatViewModel {
     var ready: Bool { !offline && (state == .loaded || state == .success) }
     var hasPendingMessage: Bool { pendingMessage != nil }
     var working: Bool { busy || isConnecting }
+
+    var visibleMessages: [Message] {
+        let saved = conversation?.messages ?? []
+        guard let outgoingPreview else { return saved }
+        return saved + [outgoingPreview]
+    }
+
+    func displayID(for message: Message) -> String {
+        if message.role == "user", let trace = message.traceId {
+            return localUserIDs[trace] ?? message.id
+        }
+        return message.id
+    }
 
     init() {
         if let data = UserDefaults.standard.data(forKey: Self.sessionsKey) {
@@ -103,6 +119,9 @@ final class ChatViewModel {
         conversation = nil
         replaceComposerText("")
         pendingMessage = nil
+        outgoingPreview = nil
+        localUserIDs.removeAll()
+        historyNeedsRefresh = false
         retryCreate = false
         notice = nil
         uncertainPayment = loadUncertainPayment()
@@ -203,6 +222,7 @@ final class ChatViewModel {
             settings.conversationID = fresh.conversationId
             try? settings.save()
         }
+        historyNeedsRefresh = false
         let cacheKey = settings.cacheKey
         let snapshotChanged = snapshot?.key != cacheKey || snapshot?.bytes != result.bytes
         if snapshotChanged {
@@ -380,6 +400,8 @@ final class ChatViewModel {
         draftChanges = []
         pendingMessage = body
         notice = nil
+        outgoingPreview = Message(localID: body.clientMessageId.uuidString, text: body.text)
+        clearComposer(after: body)
         run(.sending) {
             do {
                 let message = try await self.sendRequest(body)
@@ -387,20 +409,60 @@ final class ChatViewModel {
                     if case .clarification = message.payload { self.clearPayment(ref) }
                     else { self.finishPayment(message, ref: ref) }
                 }
-                self.clearComposer(after: body)
+                self.accept(message, sent: body)
             } catch let APIError.staleDraft(current, text) {
                 if let ref = body.draftRef { self.clearPayment(ref) }
+                self.restoreComposer(after: body)
                 self.showConflict(current, previous: previous, text: text)
             } catch APIError.server(409, let text) {
                 if let ref = body.draftRef { self.clearPayment(ref) }
+                self.restoreComposer(after: body)
                 self.notice = APIError.server(409, text).notice
-            } catch let error as APIError where error.needsPaymentReconciliation && body.draftRef != nil {
-                self.setUncertainPayment(body.draftRef)
+            } catch {
+                self.restoreComposer(after: body)
+                if let failure = error as? APIError,
+                   failure.needsPaymentReconciliation, let ref = body.draftRef {
+                    self.setUncertainPayment(ref)
+                }
                 throw error
             }
             self.pendingMessage = nil
-            try await self.readConversation()
+            // A successful POST already delivered the response. A slow or failed GET
+            // should not turn it into a failed send or replay the POST.
+            self.state = .success
+            do {
+                try await self.readConversation()
+            } catch is CancellationError {
+                return
+            } catch {
+                self.historyNeedsRefresh = true
+            }
         }
+    }
+
+    private func restoreComposer(after body: APIClient.Outgoing) {
+        outgoingPreview = nil
+        if input.isEmpty { replaceComposerText(body.text, inputMode: body.inputMode) }
+    }
+
+    private func accept(_ reply: Message, sent body: APIClient.Outgoing) {
+        outgoingPreview = nil
+        let saved = conversation?.messages ?? []
+        guard !saved.contains(where: { $0.id == reply.id }) else { return }
+        let localID = body.clientMessageId.uuidString
+        if let trace = reply.traceId { localUserIDs[trace] = localID }
+        var activeDraft = conversation?.activeDraft
+        switch reply.payload {
+        case let .draft(draft): activeDraft = draft
+        case let .status(status) where status.draftId == activeDraft?.draftId && status.status != "processing":
+            activeDraft = nil
+        default: break
+        }
+        let user = Message(localID: localID, text: body.text, traceId: reply.traceId)
+        conversation = Conversation(
+            conversationId: settings.conversationID, messages: saved + [user, reply], activeDraft: activeDraft
+        )
+        snapshot = nil
     }
 
     private func sendRequest(_ body: APIClient.Outgoing) async throws -> Message {

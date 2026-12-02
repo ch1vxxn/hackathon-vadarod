@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A7742B0100BAF00100000002 /* Vadarod/Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A7742B0100BAF00100000001 /* Vadarod/Assets.xcassets */; };
 		000000000000000000000006 /* Vadarod/App/RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000005 /* Vadarod/App/RootView.swift */; };
 		000000000000000000000008 /* Vadarod/App/VadarodApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000007 /* Vadarod/App/VadarodApp.swift */; };
 		00000000000000000000000A /* Vadarod/Core/HistoryCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000009 /* Vadarod/Core/HistoryCache.swift */; };
@@ -49,6 +50,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		A7742B0100BAF00100000001 /* Vadarod/Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Vadarod/Assets.xcassets; sourceTree = SOURCE_ROOT; };
 		000000000000000000000001 /* Config/Demo.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Demo.xcconfig; sourceTree = "<group>"; };
 		000000000000000000000005 /* Vadarod/App/RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vadarod/App/RootView.swift; sourceTree = SOURCE_ROOT; };
 		000000000000000000000007 /* Vadarod/App/VadarodApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vadarod/App/VadarodApp.swift; sourceTree = SOURCE_ROOT; };
@@ -87,6 +89,7 @@
 		00000000000000000000002F /* Vadarod */ = {
 			isa = PBXGroup;
 			children = (
+				A7742B0100BAF00100000001 /* Vadarod/Assets.xcassets */,
 				000000000000000000000005 /* Vadarod/App/RootView.swift */,
 				000000000000000000000102 /* Vadarod/Features/Chat/TraceSheet.swift */,
 				000000000000000000000100 /* Vadarod/Core/Models/TraceValue.swift */,
@@ -154,6 +157,7 @@
 			buildConfigurationList = 000000000000000000000034 /* Build configuration list for PBXNativeTarget "Vadarod" */;
 			buildPhases = (
 				000000000000000000000030 /* Sources */,
+				A7742B0100BAF00100000003 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -213,6 +217,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A7742B0100BAF00100000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A7742B0100BAF00100000002 /* Vadarod/Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		000000000000000000000030 /* Sources */ = {
@@ -275,6 +290,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_TESTABILITY = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = Config/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.vadarod.bubi;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -288,6 +304,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = Config/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.vadarod.bubi;
 				PRODUCT_NAME = "$(TARGET_NAME)";

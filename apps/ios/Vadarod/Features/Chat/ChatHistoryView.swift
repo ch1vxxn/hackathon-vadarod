@@ -11,31 +11,31 @@ struct ChatHistoryView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showsChats = true
+    @AppStorage("bubi.history.expanded") private var showsChats = true
 
     private var palette: Theme.HomePalette { Theme.homePalette(for: colorScheme) }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 8) {
                 header
-                VStack(alignment: .leading, spacing: 8) {
-                    menu("Главная", "house", "workspaceHome", openHome, selected: true)
-                    menu("Диалоги", "bubble.left.and.bubble.right", "workspaceChats") {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                            showsChats.toggle()
-                        }
-                    }
-                    if showsChats { chats }
-                    menu("Документы", "doc.on.doc", "workspaceDocuments", openDocuments)
-                    menu("Настройки", "gearshape", "workspaceSettings", openSettings)
+                menu("Главная", "house", "workspaceHome", selected: true, action: openHome)
+                menu("Документы", "doc.on.doc", "workspaceDocuments", action: openDocuments)
+                if DemoSettings.allowsConnectionEditing {
+                    menu("Настройки", "gearshape", "workspaceSettings", action: openSettings)
                 }
+                menu("Диалоги", "bubble.left.and.bubble.right", "workspaceChats", expanded: showsChats) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                        showsChats.toggle()
+                    }
+                }
+                if showsChats { chats }
             }
-            .padding(.horizontal, 20).padding(.top, 12)
+            .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
         .safeAreaInset(edge: .bottom) {
-            menu("Профиль", "person.crop.circle", "profile", openProfile)
+            menu("Профиль", "person.crop.circle", "profile", action: openProfile)
                 .padding().background(palette.backgroundTop)
         }
         .background { HomeBackground() }
@@ -52,12 +52,14 @@ struct ChatHistoryView: View {
                 Text("Бизнес-ассистент").font(.caption).foregroundStyle(palette.textSecondary)
             }
             Spacer(minLength: 0)
-            Button(action: openSettings) {
-                EmeraldIcon(symbol: "gearshape")
-                    .emeraldSurface(Circle(), material: .ultraThinMaterial)
+            if DemoSettings.allowsConnectionEditing {
+                Button(action: openSettings) {
+                    EmeraldIcon(symbol: "gearshape")
+                        .emeraldSurface(Circle(), material: .ultraThinMaterial)
+                }
+                .accessibilityLabel("Настройки")
+                .accessibilityIdentifier("settings")
             }
-            .accessibilityLabel("Настройки демо")
-            .accessibilityIdentifier("settings")
             Button(action: close) {
                 EmeraldIcon(symbol: "xmark")
                     .emeraldSurface(Circle(), material: .ultraThinMaterial)
@@ -77,44 +79,47 @@ struct ChatHistoryView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12).padding(.vertical, 8)
         } else {
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    ForEach(model.sessions) { session in
-                        Button { openSession(session.id) } label: {
-                            ChatSessionRow(session: session)
-                        }
-                        .buttonStyle(PressFeedbackStyle())
-                        .disabled(model.working)
-                        .accessibilityHint("Открывает сохранённый диалог")
-                        .liquidGlass(
-                            tint: palette.glassTint,
-                            fallback: palette.glassFallback,
-                            border: palette.glassBorder
-                        )
-                    }
+            ForEach(model.sessions) { session in
+                Button { openSession(session.id) } label: {
+                    ChatSessionRow(session: session)
                 }
-                .padding(.vertical, 4)
+                .buttonStyle(PressFeedbackStyle())
+                .disabled(model.working)
+                .accessibilityHint("Открывает сохранённый диалог")
+                .liquidGlass(
+                    tint: palette.glassTint,
+                    fallback: palette.glassFallback,
+                    border: palette.glassBorder
+                )
             }
-            .frame(maxHeight: 300)
-            .scrollIndicators(.hidden)
         }
     }
 
     private func menu(_ title: String, _ icon: String, _ id: String,
-                      _ action: @escaping () -> Void, selected: Bool = false) -> some View {
+                      selected: Bool = false, expanded: Bool? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: icon)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .foregroundStyle(palette.accent)
-                .padding(.horizontal, 12)
-                .background(palette.accent.opacity(selected ? 0.14 : 0),
-                            in: RoundedRectangle(cornerRadius: 16))
-                .emeraldSurface(RoundedRectangle(cornerRadius: 16))
-                .contentShape(Rectangle())
+            HStack {
+                Label(title, systemImage: icon)
+                Spacer(minLength: 0)
+                if let expanded {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .foregroundStyle(palette.accent)
+            .padding(.horizontal, 12)
+            .background(palette.accent.opacity(selected ? 0.14 : 0),
+                        in: RoundedRectangle(cornerRadius: 16))
+            .emeraldSurface(RoundedRectangle(cornerRadius: 16))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
+        .accessibilityValue(expanded.map { $0 ? "Развёрнуто" : "Свёрнуто" } ?? "")
     }
+
 }
 
 struct ChatSessionRow: View {

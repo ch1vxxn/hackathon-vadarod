@@ -29,60 +29,9 @@ struct SettingsView: View {
                     }
                     .padding(12)
                     .background(theme.surface, in: RoundedRectangle(cornerRadius: 16))
-                    VStack(alignment: .leading, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Адрес демо-сервера").font(.subheadline.weight(.semibold))
-                            TextField("https://сервер/bubi/v1", text: $fields.address)
-                                .keyboardType(.URL)
-                                .focused($focus, equals: .address)
-                                .accessibilityLabel("Адрес демо-сервера")
-                                .accessibilityIdentifier("server")
-                            Text("Если B9 запущен на другом компьютере, укажите его адрес Wi-Fi и порт 8000.")
-                                .font(.footnote).foregroundStyle(theme.textSecondary)
-                        }
-
-                        Divider()
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Токен демо-сессии").font(.subheadline.weight(.semibold))
-                            SecureField("", text: $fields.token, prompt: Text("Вставьте токен").foregroundStyle(theme.textSecondary))
-                                .focused($focus, equals: .token)
-                                .accessibilityLabel("Токен демо-сессии")
-                                .accessibilityIdentifier("token")
-                            Text("Токен обязателен для подключения.")
-                                .font(.footnote).foregroundStyle(theme.textSecondary)
-                        }
+                    if DemoSettings.allowsConnectionEditing {
+                        connectionFields
                     }
-                    .padding(16)
-                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 22))
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Общий диалог").font(.subheadline.weight(.semibold))
-                        TextField("conversationId", text: $fields.conversationID)
-                            .accessibilityIdentifier("dialog")
-                        Text("Введите ID с сайта или оставьте поле пустым для нового диалога.")
-                            .font(.footnote).foregroundStyle(theme.textSecondary)
-                    }
-                    .padding(16)
-                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 22))
-
-                    if let error {
-                        Label(error, systemImage: "exclamationmark.circle")
-                            .font(.subheadline)
-                            .foregroundStyle(theme.error)
-                            .accessibilityIdentifier("connectionError")
-                            .transition(.opacity)
-                    }
-
-                    Button(action: connect) {
-                        HStack(spacing: 8) {
-                            if connecting { ProgressView().tint(theme.textInverse) }
-                            Text(connecting ? "Подключаемся…" : "Подключиться")
-                        }
-                    }
-                    .buttonStyle(PrimaryButton())
-                    .disabled(connecting)
-                    .accessibilityIdentifier("connectDemo")
                 }
                 .padding(20)
                 .foregroundStyle(theme.text)
@@ -93,10 +42,67 @@ struct SettingsView: View {
             .scrollDismissesKeyboard(.interactively)
             .autocorrectionDisabled().textInputAutocapitalization(.never)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: error)
-            .navigationTitle("Настройки демо")
+            .navigationTitle("Настройки")
             .toolbar { Button("Закрыть") { dismiss() }.disabled(connecting).foregroundStyle(theme.accent) }
         }
         .interactiveDismissDisabled(connecting)
+    }
+
+    @ViewBuilder private var connectionFields: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Адрес демо-сервера").font(.subheadline.weight(.semibold))
+                TextField("https://сервер/bubi/v1", text: $fields.address)
+                    .keyboardType(.URL)
+                    .focused($focus, equals: .address)
+                    .accessibilityLabel("Адрес демо-сервера")
+                    .accessibilityIdentifier("server")
+                Text("Если B9 запущен на другом компьютере, укажите его адрес Wi-Fi и порт 8000.")
+                    .font(.footnote).foregroundStyle(theme.textSecondary)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Токен демо-сессии").font(.subheadline.weight(.semibold))
+                SecureField("", text: $fields.token, prompt: Text("Вставьте токен").foregroundStyle(theme.textSecondary))
+                    .focused($focus, equals: .token)
+                    .accessibilityLabel("Токен демо-сессии")
+                    .accessibilityIdentifier("token")
+                Text("Токен обязателен для подключения.")
+                    .font(.footnote).foregroundStyle(theme.textSecondary)
+            }
+        }
+        .padding(16)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 22))
+
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Общий диалог").font(.subheadline.weight(.semibold))
+            TextField("conversationId", text: $fields.conversationID)
+                .accessibilityIdentifier("dialog")
+            Text("Введите ID с сайта или оставьте поле пустым для нового диалога.")
+                .font(.footnote).foregroundStyle(theme.textSecondary)
+        }
+        .padding(16)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 22))
+
+        if let error {
+            Label(error, systemImage: "exclamationmark.circle")
+                .font(.subheadline)
+                .foregroundStyle(theme.error)
+                .accessibilityIdentifier("connectionError")
+                .transition(.opacity)
+        }
+
+        Button(action: connect) {
+            HStack(spacing: 8) {
+                if connecting { ProgressView().tint(theme.textInverse) }
+                Text(connecting ? "Подключаемся…" : "Подключиться")
+            }
+        }
+        .buttonStyle(PrimaryButton())
+        .disabled(connecting)
+        .accessibilityIdentifier("connectDemo")
     }
 
     private func connect() {

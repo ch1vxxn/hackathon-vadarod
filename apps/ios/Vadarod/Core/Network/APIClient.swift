@@ -15,16 +15,28 @@ enum APIError: Error {
 
     var notice: String {
         switch self {
-        case .unreachable: "Сервер недоступен. Проверьте адрес компьютера с B9, порт и доступ к локальной сети."
-        case .settings: "Проверьте адрес демо-сервера и токен в настройках."
+        case .unreachable:
+            DemoSettings.allowsConnectionEditing
+                ? "Сервер недоступен. Проверьте адрес компьютера с B9, порт и доступ к локальной сети."
+                : "Сервер недоступен. Проверьте подключение и повторите."
+        case .settings:
+            DemoSettings.allowsConnectionEditing
+                ? "Проверьте адрес демо-сервера и токен в настройках."
+                : "Подключение пока недоступно."
         case .operationInProgress: "Дождитесь завершения отправки или операции с черновиком и повторите подключение."
-        case .unauthorized: "Демо-сессия истекла. Обновите токен в настройках."
+        case .unauthorized:
+            DemoSettings.allowsConnectionEditing
+                ? "Демо-сессия истекла. Обновите токен в настройках."
+                : "Сеанс истёк. Обратитесь к администратору."
         case .notFound: "Диалог или черновик недоступен. Проверьте сессию и ID."
         case let .staleDraft(_, text): text ?? "Черновик изменился. Проверьте актуальные реквизиты."
         case .decoding: "Сервер вернул ответ, который не удалось прочитать."
         case .network: "Связь прервалась. Проверьте подключение и повторите."
         case .offline: "Нет сети. Проверьте подключение."
-        case .insecureConnection: "iOS заблокировала HTTP-подключение к этому адресу. Проверьте адрес демо-сервера или используйте HTTPS."
+        case .insecureConnection:
+            DemoSettings.allowsConnectionEditing
+                ? "iOS заблокировала HTTP-подключение к этому адресу. Проверьте адрес демо-сервера или используйте HTTPS."
+                : "iOS заблокировала подключение к серверу. Обратитесь к администратору."
         case .timeout: "Сервер не ответил вовремя."
         case let .server(500...599, text): text ?? "Сервер временно недоступен."
         case let .server(409, text): text ?? "Этот clientMessageId уже использован с другими параметрами."
@@ -130,17 +142,56 @@ struct APIClient: Sendable {
         return try await request(["drafts", draftId, "sms"], body: body).decode(SmsChallenge.self)
     }
 
-    func request(_ path: [String], body: Data? = nil) async throws -> Reply {
+    func documents(offset: Int, limit: Int) async throws -> [BankDocument] {
         guard let base = settings.url, !settings.token.isEmpty else { throw APIError.settings }
+        guard let clientID = Self.bankClientID(in: settings.token) else { throw APIError.unauthorized }
+        guard var bank = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw APIError.settings
+        }
+        let prefix = bank.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let components = prefix.split(separator: "/")
+        guard components.suffix(2).elementsEqual(["bubi", "v1"]) else { throw APIError.settings }
+        bank.percentEncodedPath = "/" + (components.dropLast(2).map(String.init) + ["api", "v1"]).joined(separator: "/")
+        let page = try await request(["clients", String(clientID), "documents"], endpoint: bank, query: [
+            URLQueryItem(name: "offset", value: String(offset)),
+            URLQueryItem(name: "limit", value: String(limit))
+        ])
+        return try page.decode([BankDocument].self)
+    }
+
+    // The subject selects a URL only. B9 verifies the JWT and enforces document ownership.
+    private static func bankClientID(in token: String) -> Int64? {
+        struct Claims: Decodable { let sub: String }
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return nil }
+        var encoded = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        encoded += String(repeating: "=", count: (4 - encoded.utf8.count % 4) % 4)
+        guard let data = Data(base64Encoded: encoded),
+              let claims = try? JSONDecoder().decode(Claims.self, from: data),
+              let owner = Int64(claims.sub), owner > 0 else { return nil }
+        return owner
+    }
+
+    func request(_ path: [String], body: Data? = nil) async throws -> Reply {
+        guard let base = settings.url, !settings.token.isEmpty,
+              let endpoint = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw APIError.settings
+        }
+        return try await request(path, body: body, endpoint: endpoint)
+    }
+
+    private func request(_ path: [String], body: Data? = nil, endpoint: URLComponents,
+                         query: [URLQueryItem] = []) async throws -> Reply {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_~."))
         let segments = try path.map { part in
             guard !part.isEmpty, part != ".", part != "..", let escaped = part.addingPercentEncoding(withAllowedCharacters: allowed)
             else { throw APIError.settings }
             return escaped
         }
-        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { throw APIError.settings }
+        var components = endpoint
         let prefix = components.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         components.percentEncodedPath = "/" + ([prefix].filter { !$0.isEmpty } + segments).joined(separator: "/")
+        if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else { throw APIError.settings }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: body == nil ? 15 : 45)
         request.httpMethod = body == nil ? "GET" : "POST"
@@ -196,9 +247,13 @@ struct APIClient: Sendable {
                case let .error(problem) = message.payload, let current = problem.currentDraft {
                 throw APIError.staleDraft(current, message.text)
             }
-            struct ErrorText: Decodable { let text: String }
+            struct ErrorText: Decodable {
+                struct Detail: Decodable { let message: String? }
+                let text: String?
+                let error: Detail?
+            }
             let message = try? JSONDecoder().decode(ErrorText.self, from: bytes)
-            throw APIError.server(http.statusCode, message?.text)
+            throw APIError.server(http.statusCode, message?.text ?? message?.error?.message)
         }
     }
 }

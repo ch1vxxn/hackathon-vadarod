@@ -15,7 +15,6 @@ struct ChatView: View {
 
     private struct MessageTrace: Identifiable { let id: String }
     @Environment(\.theme) var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,70 +31,11 @@ struct ChatView: View {
                 .font(.subheadline.bold()).foregroundStyle(theme.accent)
                 .accessibilityIdentifier(activity.icon == "waveform" ? "voiceListening" : "mascotActivity")
             }
-            FeedbackView(model: model, openSettings: showSettings)
+            FeedbackView(model: model, openSettings: showSettings, showsSendingStatus: false)
             if showsStart {
                 startScreen
             } else {
-                ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if model.conversation?.messages.isEmpty != false {
-                            WelcomeMini(select: { prompt in
-                                model.replaceComposerText(prompt)
-                                sendComposer()
-                            })
-                                .disabled(model.working || model.offline || model.awaitingPayment
-                                          || (!model.ready && model.state != .idle))
-                                .padding(.top, 16)
-                        }
-                        ForEach(model.conversation?.messages ?? []) { message in
-                            MessageBubble(
-                                message: message,
-                                retry: retryAction(for: message),
-                                retryEnabled: retryAvailability(for: message),
-                                choose: choiceAction(for: message),
-                                choicesEnabled: !model.working,
-                                explainForecast: explanation(for: message),
-                                clarifyLegal: startComposing
-                            )
-                        }
-                        if let draft = model.conversation?.activeDraft {
-                            Button { composing = false; dictation.stop(); openDraft(draft.draftId) } label: {
-                                Label("Открыть черновик · " + draft.amount + " " + draft.currency, systemImage: "doc.text")
-                                    .frame(maxWidth: .infinity).padding(.vertical, 8)
-                                    .foregroundStyle(theme.text)
-                            }
-                            .buttonStyle(.plain).glass().accessibilityIdentifier("openDraft")
-                        }
-                        Color.clear.frame(height: 1).id("end")
-                    }
-                    .padding(.horizontal, 20).padding(.vertical, 8)
-                    .background { Color.clear.contentShape(Rectangle()).onTapGesture { composing = false } }
-                }
-                .scrollIndicators(.hidden)
-                .defaultScrollAnchor(model.conversation?.messages.isEmpty == false ? .bottom : .top, for: .initialOffset)
-                .defaultScrollAnchor(
-                    isFollowingLatest && model.conversation?.messages.isEmpty == false ? .bottom : nil,
-                    for: .sizeChanges
-                )
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: model.settings.conversationID) { isFollowingLatest = true }
-                .onScrollPhaseChange { previous, phase, context in
-                    // Layout changes from the keyboard and new messages do not change
-                    // whether the reader wants to follow the end of the conversation.
-                    if phase == .interacting {
-                        isFollowingLatest = false
-                    } else if phase == .idle, previous == .interacting || previous == .decelerating {
-                        let geometry = context.geometry
-                        isFollowingLatest = geometry.contentSize.height - geometry.visibleRect.maxY <= 120
-                    }
-                }
-                .onChange(of: model.conversation?.messages.last?.id) { previous, last in
-                    guard last != nil, previous == nil || isFollowingLatest else { return }
-                    let animation: Animation? = reduceMotion || previous == nil ? nil : .easeOut(duration: 0.18)
-                    withAnimation(animation) { reader.scrollTo("end", anchor: .bottom) }
-                }
-            }
+                transcript
             }
         }
         .onDisappear { dictation.stop() }
@@ -110,7 +50,7 @@ struct ChatView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ChatComposer(
-                model: model, composing: $composing, send: sendComposer, newChat: startNewChat,
+                model: model, composing: $composing, send: sendComposer,
                 requestingPermission: dictation.requestingPermission, listening: dictation.isListening, finishing: dictation.isFinishing, toggleVoice: toggleVoice
             )
         }
@@ -121,11 +61,75 @@ struct ChatView: View {
         }
     }
 
+    private var transcript: some View {
+        let messages = model.visibleMessages
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                if messages.isEmpty {
+                    WelcomeMini(select: { prompt in
+                        model.replaceComposerText(prompt)
+                        sendComposer()
+                    })
+                    .disabled(model.working || model.offline || model.awaitingPayment
+                              || (!model.ready && model.state != .idle))
+                    .padding(.top, 16)
+                }
+                ForEach(messages.map { TranscriptRow(id: model.displayID(for: $0), message: $0) }) { row in
+                    let message = row.message
+                    MessageBubble(
+                        message: message,
+                        retry: retryAction(for: message),
+                        retryEnabled: retryAvailability(for: message),
+                        choose: choiceAction(for: message),
+                        choicesEnabled: !model.working,
+                        explainForecast: explanation(for: message),
+                        clarifyLegal: startComposing
+                    )
+                }
+                if let draft = model.conversation?.activeDraft {
+                    Button { composing = false; dictation.stop(); openDraft(draft.draftId) } label: {
+                        Label("Открыть черновик · " + draft.amount + " " + draft.currency, systemImage: "doc.text")
+                            .frame(maxWidth: .infinity).padding(.vertical, 8)
+                            .foregroundStyle(theme.text)
+                    }
+                    .buttonStyle(.plain).glass().accessibilityIdentifier("openDraft")
+                }
+                if model.sendingMessage {
+                    ProgressView("Буби готовит ответ…")
+                        .font(.subheadline)
+                        .tint(theme.accent)
+                        .foregroundStyle(theme.textSecondary)
+                        .padding(.vertical, 8)
+                }
+            }
+            .padding(.horizontal, 20).padding(.vertical, 8)
+            .background { Color.clear.contentShape(Rectangle()).onTapGesture { composing = false } }
+        }
+        .id(model.settings.conversationID)
+        .scrollIndicators(.hidden)
+        .defaultScrollAnchor(messages.isEmpty ? .top : .bottom, for: .initialOffset)
+        .defaultScrollAnchor(isFollowingLatest && !messages.isEmpty ? .bottom : nil, for: .sizeChanges)
+        .scrollDismissesKeyboard(.interactively)
+        .onChange(of: model.settings.conversationID) { isFollowingLatest = true }
+        .onScrollPhaseChange { previous, phase, context in
+            if phase == .interacting {
+                isFollowingLatest = false
+            } else if phase == .idle, previous == .interacting || previous == .decelerating {
+                let geometry = context.geometry
+                isFollowingLatest = geometry.contentSize.height - geometry.visibleRect.maxY <= 120
+            }
+        }
+    }
+
+    private struct TranscriptRow: Identifiable {
+        let id: String
+        let message: Message
+    }
+
     private var activity: (title: String, icon: String, animated: Bool)? {
         if dictation.requestingPermission { return ("Запрашиваем доступ к микрофону…", "mic", false) }
         if dictation.isListening { return ("Слушаю…", "waveform", true) }
         if dictation.isFinishing { return ("Обрабатываю запись…", "waveform", true) }
-        if model.sendingMessage { return ("Думаю…", "ellipsis.bubble", true) }
         if model.awaitingPayment { return ("Сверяю статус", "hourglass", true) }
         if case .failed = model.state { return ("Не удалось подключиться", "exclamationmark.circle", false) }
         if let message = model.conversation?.messages.last,
@@ -160,10 +164,12 @@ struct ChatView: View {
 
     private func sendComposer() {
         dictation.stop()
-        if model.state == .idle { showSettings() }
+        if model.state == .idle {
+            if DemoSettings.allowsConnectionEditing { showSettings() }
+        }
         else {
             showsStart = false
-            composing = false
+            isFollowingLatest = true
             model.send()
         }
     }
@@ -245,7 +251,7 @@ struct ChatView: View {
                     .emeraldSurface(Circle(), material: .ultraThinMaterial)
             }
             .accessibilityLabel("Новый диалог").accessibilityIdentifier("newChat")
-            .disabled(model.working || model.offline)
+            .disabled(model.working || model.offline || (!model.settings.hasConnection && !DemoSettings.allowsConnectionEditing))
         }
         .buttonStyle(PressFeedbackStyle())
         .padding(.horizontal, 20).padding(.vertical, 8)
@@ -275,7 +281,6 @@ private struct ChatComposer: View {
     @Bindable var model: ChatViewModel
     var composing: FocusState<Bool>.Binding
     let send: () -> Void
-    let newChat: () -> Void
     let requestingPermission: Bool
     let listening: Bool
     let finishing: Bool
@@ -295,13 +300,6 @@ private struct ChatComposer: View {
                 .layoutPriority(1)
                 .disabled(requestingPermission || listening || finishing)
 
-            Button(action: newChat) {
-                EmeraldIcon(symbol: "plus")
-            }
-            .accessibilityLabel("Новый диалог")
-            .accessibilityIdentifier("composerNewChat")
-            .disabled(model.working || model.offline || requestingPermission || listening || finishing)
-
             Button(action: toggleVoice) {
                 EmeraldIcon(symbol: requestingPermission || listening ? "stop.fill" : "mic")
             }
@@ -314,7 +312,8 @@ private struct ChatComposer: View {
             }
             .accessibilityLabel("Отправить")
             .disabled(requestingPermission || listening || finishing || model.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                      || (!model.ready && model.state != .idle) || model.working || model.awaitingPayment)
+                      || (!model.ready && !(model.state == .idle && DemoSettings.allowsConnectionEditing))
+                      || model.working || model.awaitingPayment)
         }
         .buttonStyle(PressFeedbackStyle())
         .padding(.leading, 17).padding(.trailing, 7).padding(.vertical, 7)

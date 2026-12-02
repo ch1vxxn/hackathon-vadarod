@@ -78,8 +78,8 @@ struct RootView: View {
                 model: model,
                 openMenu: { setHistory(open: true) },
                 newChat: {
-                    if model.settings.token.isEmpty || model.settings.url == nil { settingsOpen = true }
-                    else { model.newChat() }
+                    if model.settings.hasConnection { model.newChat() }
+                    else if DemoSettings.allowsConnectionEditing { settingsOpen = true }
                 },
                 openSettings: { settingsOpen = true },
                 openDraft: { path.append(.draft($0)) },
@@ -93,15 +93,10 @@ struct RootView: View {
                     DraftView(model: model, draftID: id)
                 case .documents:
                     ConversationWorkspaceView(
-                        model: model,
-                        openSettings: { settingsOpen = true },
-                        ask: { prompt in
-                            model.replaceComposerText(prompt)
-                            path.removeAll()
-                            model.send()
-                        }
+                        settings: model.settings,
+                        openSettings: { settingsOpen = true }
                     )
-                    .task { model.refresh() }
+                    .id(model.settings.cacheKey)
                 }
             }
         }

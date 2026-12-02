@@ -3,6 +3,7 @@ import SwiftUI
 struct FeedbackView: View {
     let model: ChatViewModel
     let openSettings: () -> Void
+    var showsSendingStatus = true
     @Environment(\.theme) var theme
 
     var body: some View {
@@ -14,12 +15,19 @@ struct FeedbackView: View {
             }
             switch model.state {
             case .idle:
-                Button("Подключить демо-сессию", action: openSettings)
-                    .font(.subheadline).tint(theme.accent)
+                if DemoSettings.allowsConnectionEditing {
+                    Button("Подключить демо-сессию", action: openSettings)
+                        .font(.subheadline).tint(theme.accent)
+                } else {
+                    Text("Подключение пока недоступно.")
+                        .font(.subheadline).foregroundStyle(theme.textSecondary)
+                }
             case .loading:
                 ProgressView("Обновление диалога…").font(.caption).tint(theme.accent)
             case .sending:
-                ProgressView("Буби готовит ответ…").font(.caption).tint(theme.accent)
+                if showsSendingStatus {
+                    ProgressView("Буби готовит ответ…").font(.caption).tint(theme.accent)
+                }
             case .processing:
                 ProgressView("Проверяем решение по черновику…").font(.caption).tint(theme.accent)
             case let .failed(text):
@@ -28,12 +36,17 @@ struct FeedbackView: View {
                 }
                 HStack {
                     Button("Повторить", action: model.retry).disabled(model.offline).tint(theme.accent)
-                    Button("Настройки", action: openSettings).tint(theme.accent)
+                    if DemoSettings.allowsConnectionEditing {
+                        Button("Настройки", action: openSettings).tint(theme.accent)
+                    }
                 }
             case .loaded, .success:
                 if model.hasPendingMessage && !model.awaitingPayment {
                     Button("Повторить отправку", action: model.retry).disabled(model.offline).tint(theme.accent)
                 }
+            }
+            if model.historyNeedsRefresh && !model.working {
+                Button("Обновить историю", action: model.refresh).disabled(model.offline).tint(theme.accent)
             }
             if model.awaitingPayment {
                 Text("Ожидаем сверки статуса платежа").font(.subheadline)
