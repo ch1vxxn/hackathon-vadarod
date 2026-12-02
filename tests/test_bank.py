@@ -13,6 +13,9 @@ from app.models import Account, Client, ClientCounterparty, Counterparty, Docume
 DEMO = 2000000020
 LOW_BALANCE_CLIENT = 2000000022
 SHARED_ACCOUNT = "BY02BPSB30121962750139330010"
+PRIMARY_ONLY_ACCOUNT = "BY03BPSB30121692710539330020"
+LOW_BALANCE_ACCOUNT = "BY02BPSB30121962750139330011"
+UNKNOWN_BALANCE_ACCOUNT = "BY66BPSB30121962750139330012"
 
 
 async def test_profile_and_counterparty_filters(
@@ -42,7 +45,7 @@ async def test_document_filters_and_pagination(
     result = await client.get(url, params=params, headers=headers())
     assert result.status_code == 200
     all_docs = result.json()
-    assert len(all_docs) == 6
+    assert len(all_docs) == 15
 
     page = await client.get(
         url, params={**params, "limit": "2", "offset": "1"}, headers=headers()
@@ -62,7 +65,7 @@ async def test_document_filters_and_pagination(
     assert "Альфа" in attrs["COMMON_COLUMNS_CONTRAGENT"]
     for favorite in ("true", "false"):
         filtered = await client.get(
-            url, params={"isFavorite": favorite}, headers=headers()
+            url, params={**params, "isFavorite": favorite}, headers=headers()
         )
         assert filtered.json() == [
             d for d in all_docs if d["isFavorite"] == (favorite == "true")
@@ -70,12 +73,26 @@ async def test_document_filters_and_pagination(
     empty = await client.get(url, params={"statusId": "1"}, headers=headers())
     assert empty.json() == []
 
+    first_page = await client.get(url, headers=headers())
+    second_page = await client.get(url, params={"offset": "20"}, headers=headers())
+    assert len(first_page.json()) == 20
+    assert len(second_page.json()) == 4
+    ids = {doc["id"] for doc in [*first_page.json(), *second_page.json()]}
+    assert len(ids) == 24
+    for status in (17000, 17020, 17042):
+        result = await client.get(url, params={"statusId": status}, headers=headers())
+        assert len(result.json()) == 3
+        for doc in result.json():
+            assert doc["status"]["id"] == status
+            attributes = {item["enumName"]: item["value"] for item in doc["attributes"]}
+            assert attributes["COMMON_COLUMNS_DATE_EXECUTION"] is None
+
 
 async def test_counterparty_directory_preserves_multiple_accounts(
     client: AsyncClient,
     headers: Callable[..., dict[str, str]],
 ) -> None:
-    owner = 2000000030
+    owner = LOW_BALANCE_CLIENT
     response = await client.get(
         f"/api/v1/clients/{owner}/counterparties",
         params={"unp": "200000107"},
@@ -85,6 +102,12 @@ async def test_counterparty_directory_preserves_multiple_accounts(
     entries = response.json()
     assert [entry["counterparty_id"] for entry in entries] == ["CP-007", "CP-007"]
     assert len({entry["account"] for entry in entries}) == 2
+    unrelated = await client.get(
+        f"/api/v1/clients/{DEMO}/counterparties",
+        params={"unp": "200000107"},
+        headers=headers(),
+    )
+    assert unrelated.json() == []
 
 
 async def test_balances_are_scoped_to_the_owner(
@@ -92,27 +115,32 @@ async def test_balances_are_scoped_to_the_owner(
 ) -> None:
     url = f"/api/v1/accounts/{SHARED_ACCOUNT}/balance"
     first = await client.get(url, headers=headers(DEMO))
-    other = await client.get(url, headers=headers(2000000030))
+    other = await client.get(url, headers=headers(LOW_BALANCE_CLIENT))
     assert first.json()["balance"] == "24950.00"
-    assert other.json()["clientId"] == 2000000030
-    assert other.json()["balance"] != first.json()["balance"]
+    assert other.json()["clientId"] == LOW_BALANCE_CLIENT
+    assert other.json()["balance"] == "342.60"
     assert first.json()["currency"] == {"code": "933", "alphaCode": "BYN"}
     assert (
-        await client.get(url, headers=headers(LOW_BALANCE_CLIENT))
+        await client.get(
+            f"/api/v1/accounts/{PRIMARY_ONLY_ACCOUNT}/balance",
+            headers=headers(LOW_BALANCE_CLIENT),
+        )
     ).status_code == 403
 
     profile = await client.get(
         f"/api/v1/clients/{LOW_BALANCE_CLIENT}", headers=headers(LOW_BALANCE_CLIENT)
     )
     accounts = profile.json()["accounts"]
-    assert len(accounts) == 2
-    replies = [
-        await client.get(
-            f"/api/v1/accounts/{iban}/balance", headers=headers(LOW_BALANCE_CLIENT)
-        )
-        for iban in accounts
-    ]
-    available, unavailable = sorted(replies, key=lambda reply: reply.status_code)
+    assert len(accounts) == 11
+    assert accounts[:2] == [UNKNOWN_BALANCE_ACCOUNT, LOW_BALANCE_ACCOUNT]
+    available = await client.get(
+        f"/api/v1/accounts/{LOW_BALANCE_ACCOUNT}/balance",
+        headers=headers(LOW_BALANCE_CLIENT),
+    )
+    unavailable = await client.get(
+        f"/api/v1/accounts/{UNKNOWN_BALANCE_ACCOUNT}/balance",
+        headers=headers(LOW_BALANCE_CLIENT),
+    )
     assert available.json()["balance"] == "18.00"
     assert unavailable.status_code == 404
     assert unavailable.json()["error"]["code"] == "ACCOUNT_BALANCE_UNAVAILABLE"
@@ -153,17 +181,23 @@ async def test_reset_restores_fixture_and_seed_preserves_state(
     try:
         sessions = async_sessionmaker(engine)
         async with sessions.begin() as session:
+            assert list(
+                await session.scalars(select(Client.id).order_by(Client.id))
+            ) == [
+                DEMO,
+                LOW_BALANCE_CLIENT,
+            ]
             for model, expected in (
-                (Client, 10),
-                (Counterparty, 15),
-                (ClientCounterparty, 15),
-                (Document, 30),
+                (Account, 21),
+                (Counterparty, 24),
+                (ClientCounterparty, 22),
+                (Document, 48),
             ):
                 assert (
                     await session.scalar(select(func.count()).select_from(model))
                     == expected
                 )
-            assert await session.scalar(select(func.count(Account.balance))) == 15
+            assert await session.scalar(select(func.count(Account.balance))) == 20
             await session.execute(
                 update(Account)
                 .where(Account.client_id == DEMO, Account.iban == SHARED_ACCOUNT)
