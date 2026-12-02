@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-enum Route: Hashable { case draft(String), analytics, documents }
+enum Route: Hashable { case draft(String), documents }
 
 struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -88,10 +88,9 @@ struct RootView: View {
                 switch route {
                 case let .draft(id):
                     DraftView(model: model, draftID: id)
-                case .analytics, .documents:
+                case .documents:
                     ConversationWorkspaceView(
                         model: model,
-                        section: route == .analytics ? .analytics : .documents,
                         openSettings: { settingsOpen = true },
                         ask: { prompt in
                             model.replaceComposerText(prompt)
@@ -115,7 +114,6 @@ struct RootView: View {
                         model.openSession(id)
                     },
                     openSettings: { setHistory(open: false); settingsOpen = true },
-                    openAnalytics: { setHistory(open: false); path.append(.analytics) },
                     openDocuments: { setHistory(open: false); path.append(.documents) },
                     openProfile: { setHistory(open: false); profileOpen = true },
                     close: { setHistory(open: false) }

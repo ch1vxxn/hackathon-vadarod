@@ -14,16 +14,10 @@ final class CheckpointTests: XCTestCase {
         let history = app.buttons["chatHistory"]
         XCTAssertTrue(history.isHittable)
         history.tap()
-        let analytics = app.buttons["workspaceAnalytics"]
-        XCTAssertTrue(analytics.waitForExistence(timeout: 5))
-        XCTAssertTrue(analytics.isHittable)
-        analytics.tap()
-        XCTAssertTrue(app.navigationBars["Аналитика"].waitForExistence(timeout: 5))
-        XCTAssertFalse(keyboard.exists)
-        app.navigationBars["Аналитика"].buttons.firstMatch.tap()
-        history.tap()
+        XCTAssertFalse(app.buttons["workspaceAnalytics"].exists)
         app.buttons["workspaceDocuments"].tap()
         XCTAssertTrue(app.navigationBars["Документы"].waitForExistence(timeout: 5))
+        XCTAssertFalse(keyboard.exists)
     }
 
     @MainActor
@@ -200,13 +194,9 @@ final class CheckpointTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Почему?"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Что произошло"].waitForExistence(timeout: 8))
         app.buttons["Готово"].tap()
-        app.buttons["chatHistory"].tap()
-        app.buttons["workspaceAnalytics"].tap()
-        XCTAssertTrue(app.navigationBars["Аналитика"].waitForExistence(timeout: 5))
         let headline = element(containing: "Прогноз до", in: app)
         reveal(headline, in: app)
         XCTAssertTrue(headline.exists)
-        XCTAssertFalse(app.staticTexts["Финансовый прогноз"].exists)
     }
 
     private struct HistoryMessage: Decodable {
