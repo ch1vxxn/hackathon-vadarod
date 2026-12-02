@@ -510,6 +510,13 @@ nav a.router-link-active {
   background: var(--button-fill);
   color: var(--button-text);
 }
+.composer-tools button.stop {
+  border-radius: 9px;
+}
+.composer-tools button.stop svg {
+  width: 14px;
+  height: 14px;
+}
 .suggestions {
   gap: 15px;
   justify-content: center;
@@ -546,6 +553,26 @@ nav a.router-link-active {
   width: fit-content;
   max-width: 85%;
   align-self: flex-end;
+}
+.thinking-block {
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+}
+.thinking-block summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.thinking-block summary small {
+  margin-inline-start: 8px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.thinking-block p,
+.streamed-answer p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .response p,
 .details p,

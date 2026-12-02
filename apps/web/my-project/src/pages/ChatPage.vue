@@ -14,6 +14,7 @@ import {
   X,
   ChartNoAxesCombined,
   Scale,
+  Square,
 } from 'lucide-vue-next'
 import BubiOrb from '../components/BubiOrb.vue'
 import ResponseCard from '../components/ResponseCard.vue'
@@ -157,13 +158,25 @@ const suggestions = [
   },
   { label: 'Правовая справка', icon: Scale, text: 'Когда подавать декларацию?' },
 ]
-const empty = computed(() => !chat.messages.length && !chat.conversation?.activeDraft)
+const empty = computed(() => !chat.transcript.length && !chat.conversation?.activeDraft)
 watch(
-  () => chat.messages.length,
+  () => [chat.current, chat.transcript.length, chat.generationPhase],
   async () => {
     await nextTick()
     list.value?.scrollTo({ top: list.value.scrollHeight })
   },
+)
+watch(
+  () => chat.transcript.at(-1),
+  async (item) => {
+    const transcript = list.value
+    if (!transcript || !item || !('turn' in item)) return
+    const remaining = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight
+    if (remaining > 80) return
+    await nextTick()
+    transcript.scrollTo({ top: transcript.scrollHeight })
+  },
+  { deep: true },
 )
 watch(
   () => chat.current,
@@ -254,24 +267,44 @@ function removeAttachment() {
         </div>
       </div>
       <div v-else ref="list" class="transcript">
-        <ResponseCard
-          v-for="(m, i) in chat.messages"
-          :key="m.messageId"
-          :m="m"
-          :sent-at="chat.sentTimes[m.messageId]"
-          :active="
-            m.messageId === chat.activeDraftMessage?.messageId
-              ? chat.conversation?.activeDraft
-              : null
-          "
-          :busy="chat.busy"
-          :can-choose="i === chat.messages.length - 1"
-          :explanation="chat.explanation?.messageId === m.messageId ? chat.explanation.reply : null"
-          @decision="chat.decide"
-          @explain="chat.explain(m)"
-          @retry="retry(i)"
-          @edit="fill($event, m.role === 'user' ? m.messageId : undefined)"
-        />
+        <template v-for="item in chat.transcript" :key="item.id">
+          <ResponseCard
+            v-if="'message' in item"
+            :m="item.message"
+            :sent-at="chat.sentTimes[item.id]"
+            :active="
+              item.id === chat.activeDraftMessage?.messageId ? chat.conversation?.activeDraft : null
+            "
+            :busy="chat.busy"
+            :can-choose="item.index === chat.messages.length - 1"
+            :explanation="chat.explanation?.messageId === item.id ? chat.explanation.reply : null"
+            @decision="chat.decide"
+            @explain="chat.explain(item.message)"
+            @retry="retry(item.index)"
+            @edit="fill($event, item.message.role === 'user' ? item.id : undefined)"
+          />
+          <template v-else>
+            <article v-if="item.showPrompt" class="response mine">
+              <p class="message-bubble">{{ item.turn.text }}</p>
+            </article>
+            <details class="thinking-block response" open>
+              <summary>
+                Thinking
+                <small v-if="item.turn.stopped && item.showAnswer">Остановлено</small>
+                <small v-else-if="item.turn.phase === 'completed' || !item.showAnswer"
+                  >Завершено</small
+                >
+                <small v-else-if="item.turn.phase === 'stopping'">Остановка…</small>
+                <small v-else-if="item.turn.phase === 'error'">Прервано</small>
+              </summary>
+              <p v-if="item.turn.summary" aria-live="polite">{{ item.turn.summary }}</p>
+            </details>
+            <article v-if="item.showAnswer && item.turn.answer" class="response streamed-answer">
+              <small class="byline"><i></i>BUBI</small>
+              <p>{{ item.turn.answer }}</p>
+            </article>
+          </template>
+        </template>
         <DraftCard
           v-if="!chat.activeDraftMessage && chat.conversation?.activeDraft"
           :data="chat.conversation.activeDraft"
@@ -281,7 +314,9 @@ function removeAttachment() {
         <div v-if="!empty" class="assistant-presence">
           <BubiOrb :state="lastState" /><span>{{ chat.busy ? 'Буби думает…' : 'Буби' }}</span>
         </div>
-        <p v-if="chat.busy" role="status" class="feedback">Буби обрабатывает запрос…</p>
+        <p v-if="chat.busy && chat.generationPhase === 'idle'" role="status" class="feedback">
+          Буби обрабатывает запрос…
+        </p>
         <p v-if="chat.error" role="alert" class="notice">
           {{ chat.error }}
           <small v-if="chat.errorTraceId">Trace ID · {{ chat.errorTraceId }}</small>
@@ -333,6 +368,17 @@ function removeAttachment() {
               >
                 <Mic /></button
               ><button
+                v-if="chat.canStop || chat.generationPhase === 'stopping'"
+                type="button"
+                class="send stop"
+                :disabled="chat.generationPhase === 'stopping'"
+                aria-label="Остановить генерацию"
+                @click="chat.stop"
+              >
+                <Square fill="currentColor" />
+              </button><button
+                v-else
+                type="submit"
                 class="send"
                 :disabled="!chat.input.trim() || chat.busy"
                 aria-label="Отправить"

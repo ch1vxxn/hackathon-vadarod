@@ -4,8 +4,10 @@ import {
   type Adapter,
   type Conversation,
   type Draft,
+  type GenerationStream,
   type Message,
 } from './types'
+import { readEvents } from './sse'
 
 export const baseURL = (import.meta.env.VITE_API_BASE_URL || '/bubi/v1').replace(/\/+$/, '')
 export const demo = import.meta.env.VITE_BUBI_MODE === 'demo'
@@ -207,33 +209,16 @@ function invalidResponse(): never {
   throw new ApiError(0, 'Сервер вернул пустой или некорректный ответ. Повторите запрос.')
 }
 
-async function request(path: string, body?: unknown, missingMessage?: string): Promise<unknown> {
-  let res: Response
-  let data: unknown
+function parseJSON(raw: string): unknown {
   try {
-    res = await fetch(baseURL + path, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: {
-        Accept: 'application/json',
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(20000),
-    })
-    const raw = await res.text()
-    try {
-      data = JSON.parse(raw)
-    } catch {
-      data = null
-    }
-  } catch (e) {
-    throw new ApiError(
-      0,
-      e instanceof DOMException && e.name === 'TimeoutError'
-        ? 'Сервер отвечает слишком долго. Повторите запрос.'
-        : 'Нет связи с сервером Буби. Проверьте подключение и повторите.',
-    )
+    return JSON.parse(raw)
+  } catch {
+    return null
   }
+}
+
+async function readResponse(res: Response, missingMessage?: string): Promise<unknown> {
+  const data = parseJSON(await res.text())
   if (!res.ok) {
     const error = isLiveMessage(data) && data.kind === 'error' ? data : undefined
 
@@ -249,6 +234,91 @@ async function request(path: string, body?: unknown, missingMessage?: string): P
     )
   }
   return data
+}
+
+async function readGeneration(res: Response, stream: GenerationStream): Promise<Message> {
+  const traceId = res.headers.get('X-Bubi-Trace-Id')
+  if (!res.body || !traceId) invalidResponse()
+  stream.start(traceId)
+  for await (const frame of readEvents(res.body)) {
+    stream.signal.throwIfAborted()
+    if (!['thinking_summary', 'token', 'done', 'error'].includes(frame.event)) continue
+    const data = parseJSON(frame.data)
+    if (!object(data)) invalidResponse()
+    switch (frame.event) {
+      case 'thinking_summary':
+        if (!string(data.text) || (data.mode !== 'append' && data.mode !== 'replace'))
+          invalidResponse()
+        stream.update({ type: 'thinking_summary', text: data.text, mode: data.mode })
+        break
+      case 'token':
+        if (!string(data.text)) invalidResponse()
+        stream.update({ type: 'token', text: data.text })
+        break
+      case 'done':
+        if (
+          !isLiveMessage(data.message) ||
+          data.message.role !== 'assistant' ||
+          data.message.traceId !== traceId
+        )
+          invalidResponse()
+        return data.message
+      case 'error':
+        throw new ApiError(
+          0,
+          'Не удалось завершить генерацию. Повторите запрос.',
+          undefined,
+          traceId,
+        )
+    }
+  }
+  throw new ApiError(0, 'Поток ответа прервался. Повторите запрос.', undefined, traceId)
+}
+
+async function request(
+  path: string,
+  body?: unknown,
+  missingMessage?: string,
+  stream?: GenerationStream,
+): Promise<unknown> {
+  const timeout = AbortSignal.timeout(20000)
+  const deadline = new AbortController()
+  const expire = () => deadline.abort(timeout.reason)
+  timeout.addEventListener('abort', expire, { once: true })
+  const signal = stream ? AbortSignal.any([stream.signal, deadline.signal]) : deadline.signal
+  try {
+    const res = await fetch(baseURL + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        Accept: stream ? 'text/event-stream, application/json;q=0.9' : 'application/json',
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    })
+    const mediaType = res.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase()
+    if (stream && res.ok && mediaType === 'text/event-stream') {
+      timeout.removeEventListener('abort', expire)
+      try {
+        return await readGeneration(res, stream)
+      } catch (error) {
+        deadline.abort()
+        throw error
+      }
+    }
+    return await readResponse(res, missingMessage)
+  } catch (e) {
+    stream?.signal.throwIfAborted()
+    if (e instanceof ApiError) throw e
+    throw new ApiError(
+      0,
+      deadline.signal.aborted
+        ? 'Сервер отвечает слишком долго. Повторите запрос.'
+        : 'Нет связи с сервером Буби. Проверьте подключение и повторите.',
+    )
+  } finally {
+    timeout.removeEventListener('abort', expire)
+  }
 }
 
 const id = encodeURIComponent
@@ -271,14 +341,13 @@ const live: Adapter = {
       invalidResponse()
     return { conversationId: key, messages: value.messages, activeDraft: value.activeDraft }
   },
-  async send(key, clientMessageId, text, inputMode, draftRef) {
-    const value = await request('/conversations/' + id(key) + '/messages', {
-      clientMessageId,
-      text,
-      channel: 'WEB',
-      inputMode,
-      draftRef,
-    })
+  async send(key, clientMessageId, text, inputMode, draftRef, stream) {
+    const value = await request(
+      '/conversations/' + id(key) + '/messages',
+      { clientMessageId, text, channel: 'WEB', inputMode, draftRef },
+      undefined,
+      stream,
+    )
     if (!isLiveMessage(value) || value.role !== 'assistant') invalidResponse()
     return value
   },

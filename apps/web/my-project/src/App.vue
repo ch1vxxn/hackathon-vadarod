@@ -42,8 +42,8 @@ onMounted(async () => {
     initialized.value = true
   }
 })
-function fresh() {
-  chat.fresh()
+async function fresh() {
+  await chat.fresh()
   router.push('/')
 }
 </script>
@@ -100,7 +100,7 @@ function fresh() {
             @click="toggleTheme"
           >
             <Sun v-if="dark" /><Moon v-else /></button
-          ><button class="new-chat" :disabled="chat.busy" @click="fresh">
+          ><button class="new-chat" :disabled="!chat.canSwitch" @click="fresh">
             <Plus :size="16" /><span>Новый диалог</span>
           </button>
         </div>

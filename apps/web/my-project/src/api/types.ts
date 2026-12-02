@@ -117,6 +117,14 @@ export interface SmsProof {
   challengeId: string
   code: string
 }
+export type GenerationDelta =
+  | { type: 'thinking_summary'; text: string; mode: 'append' | 'replace' }
+  | { type: 'token'; text: string }
+export interface GenerationStream {
+  signal: AbortSignal
+  start(traceId: string): void
+  update(event: GenerationDelta): void
+}
 export interface Adapter {
   requestSms(id: string, version: number): Promise<SmsChallenge>
   create(): Promise<{ conversationId: string }>
@@ -127,6 +135,7 @@ export interface Adapter {
     text: string,
     inputMode: InputMode,
     draftRef?: DraftRef,
+    stream?: GenerationStream,
   ): Promise<Message>
   decide(
     id: string,

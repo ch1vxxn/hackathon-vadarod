@@ -15,6 +15,7 @@
     "format": "prettier --write --experimental-cli src/",
     "test:demo": "node tests/demo.mjs",
     "test:transport": "node tests/transport.mjs",
+    "test:streaming": "node tests/streaming.mjs",
     "test:voice": "node tests/voice.mjs",
     "voice:model": "node scripts/install-speech-model.mjs"
   },
