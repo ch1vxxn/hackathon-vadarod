@@ -225,7 +225,11 @@ function removeAttachment() {
 }
 </script>
 <template>
-  <main ref="root" class="chat-page">
+  <main
+    ref="root"
+    class="chat-page"
+    :class="{ 'chat-welcome': empty && !voice, 'chat-history': !empty && !voice }"
+  >
     <VoiceMode
       v-if="voice"
       ref="voiceMode"
