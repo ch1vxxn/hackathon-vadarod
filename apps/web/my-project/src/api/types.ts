@@ -49,6 +49,7 @@ interface Payloads {
     accounts?: string[]
     suggestedAccount?: string | null
     candidates?: { name: string; unp: string }[]
+    payrollOptions?: { label: string; value: string }[]
     items?: SearchItem[]
     sourceDocumentId?: number
     deficit?: string

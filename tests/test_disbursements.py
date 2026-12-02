@@ -17,7 +17,7 @@ from app.models import Account, Client
     ("command", "amount", "operation"),
     [
         ("Хочу перевести себе деньги", "500.00", "personal"),
-        ("Хочу выплатить зарплату", "2000.00", "payroll"),
+        ("Хочу выплатить зарплату", "2750.00", "payroll"),
     ],
 )
 async def test_disbursement_requires_sms_and_credits_exact_amounts(
@@ -35,6 +35,10 @@ async def test_disbursement_requires_sms_and_credits_exact_amounts(
     if operation == "personal":
         assert started["data"]["missing"] == ["amount"]
         await send(client, chat, auth, "500 BYN")
+    else:
+        assert started["data"]["missing"] == ["employee"]
+        assert len(started["data"]["payrollOptions"]) == 4
+        await send(client, chat, auth, "Всем сотрудникам")
     result = (await send(client, chat, auth, "С первого счёта")).json()
     assert result["kind"] == "draft", result
     assert result["data"]["amount"] == amount
@@ -91,9 +95,8 @@ async def test_disbursement_requires_sms_and_credits_exact_amounts(
 
     if operation == "payroll":
         second_chat = await open_chat(client, auth)
-        second = (
-            await send(client, second_chat, auth, command + " с первого счёта")
-        ).json()
+        await send(client, second_chat, auth, command + " с первого счёта")
+        second = (await send(client, second_chat, auth, "Всем сотрудникам")).json()
         assert second["kind"] == "draft"
         second_id = second["data"]["draftId"]
         second_body = {
@@ -125,3 +128,46 @@ async def test_disbursement_requires_sms_and_credits_exact_amounts(
     replay = await client.post(decision_url(draft_id), headers=auth, json=decision)
     assert replay.json() == result
     await verify_balances(paid=True)
+
+
+async def test_payroll_selects_one_employee_and_blocks_overlap(
+    client: httpx.AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
+    auth = headers()
+    chat = await open_chat(client, auth)
+    await send(client, chat, auth, "Хочу выплатить зарплату с первого счёта")
+    chosen = (await send(client, chat, auth, "Сотрудник 3")).json()
+    assert chosen["kind"] == "draft", chosen
+    data = chosen["data"]
+    assert data["recipientName"] == "Анна Демова"
+    assert data["amount"] == "750.00"
+    draft_id = data["draftId"]
+    paid = await client.post(
+        decision_url(draft_id),
+        headers=auth,
+        json={
+            "actionId": str(uuid4()),
+            "decision": "confirm",
+            "version": data["version"],
+            "channel": "WEB",
+            **await sms_proof(client, auth, draft_id),
+        },
+    )
+    assert paid.json()["data"]["status"] == "executed", paid.json()
+    async with app.state.sessions() as session:
+        owner = 2000000020
+        config = demo_configuration(await session.get(Client, owner))
+        assert config is not None
+        for row in config.payroll:
+            account = await session.get(Account, (owner, row.iban))
+            assert account is not None
+            assert account.balance == (Decimal(750) if row.name == "Анна Демова" else 0)
+
+    for selection in ("Сотрудник 3", "Всем сотрудникам"):
+        other = await open_chat(client, auth)
+        await send(client, other, auth, "Хочу выплатить зарплату с первого счёта")
+        repeated = (await send(client, other, auth, selection)).json()
+        assert repeated["data"]["code"] == "PAYROLL_ALREADY_PAID"
+        fresh = (await send(client, other, auth, "Сотрудник 1")).json()
+        assert fresh["kind"] == "draft"
+        assert fresh["data"]["amount"] == "900.00"

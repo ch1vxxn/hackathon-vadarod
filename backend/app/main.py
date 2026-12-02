@@ -2,10 +2,11 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from http import HTTPStatus
+from typing import Annotated
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -13,7 +14,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.api.dependencies import Session
+from app import services
+from app.api.dependencies import BankSession, Owner, Session
 from app.api.v1.bank import router as bank_router
 from app.api.v1.conversations import router as conversations_router
 from app.api.v1.drafts import router as drafts_router
@@ -25,6 +27,7 @@ from app.conversation_schemas import Message
 from app.core import get_settings
 from app.errors import ApiError
 from app.local_chat import LocalChat
+from app.schemas import DocumentFilters, DocumentView
 
 
 @asynccontextmanager
@@ -86,6 +89,13 @@ app.include_router(bank_router)
 app.include_router(conversations_router)
 app.include_router(drafts_router)
 app.include_router(traces_router)
+
+
+@app.get("/bubi/v1/documents", response_model=list[DocumentView])
+async def documents(
+    session: BankSession, owner: Owner, filters: Annotated[DocumentFilters, Query()]
+) -> list[DocumentView]:
+    return await services.get_documents(session, owner, owner, filters)
 
 
 @app.get("/healthz")
