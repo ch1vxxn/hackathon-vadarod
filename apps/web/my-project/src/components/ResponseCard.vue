@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { Check, Copy, Pencil, ThumbsDown, ThumbsUp } from 'lucide-vue-next'
-import type { Message, Draft } from '../api/types'
+import type { Message, Draft, SmsProof } from '../api/types'
 import { scope } from '../api/client'
 import { useEntrance } from './useEntrance'
+import PaymentSms from './cards/PaymentSms.vue'
 import DraftCard from './cards/DraftCard.vue'
 import ForecastCard from './cards/ForecastCard.vue'
 import LegalCard from './cards/LegalCard.vue'
@@ -21,7 +22,7 @@ const props = defineProps<{
   explanation?: Message<'explanation'> | null
 }>()
 const emit = defineEmits<{
-  decision: [Draft, 'confirm' | 'cancel']
+  decision: [Draft, 'confirm' | 'cancel', SmsProof?]
   explain: [string]
   retry: []
   edit: [string]
@@ -122,14 +123,13 @@ const active = computed(() =>
       class="actions"
     >
       <template v-if="active"
-        ><button
+        ><PaymentSms
           v-if="m.actions.includes('confirm')"
-          class="primary"
-          :disabled="busy"
-          @click="emit('decision', active, 'confirm')"
-        >
-          Подтвердить</button
-        ><button
+          :key="active.draftId + ':' + active.version"
+          :draft="active"
+          :busy="busy"
+          @confirm="emit('decision', active, 'confirm', $event)"
+        /><button
           v-if="m.actions.includes('cancel')"
           :disabled="busy"
           @click="emit('decision', active, 'cancel')"

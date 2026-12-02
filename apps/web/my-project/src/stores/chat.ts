@@ -9,6 +9,7 @@ import {
   type DraftRef,
   type InputMode,
   type Message,
+  type SmsProof,
 } from '../api/types'
 type Entry = { id: string; title: string }
 type Attempt = {
@@ -219,7 +220,7 @@ export const useChat = defineStore('chat', () => {
       }
     })
   }
-  async function decide(draft: Draft, decision: 'confirm' | 'cancel') {
+  async function decide(draft: Draft, decision: 'confirm' | 'cancel', proof?: SmsProof) {
     const isCurrent = () =>
       conversation.value?.activeDraft?.draftId === draft.draftId &&
       conversation.value.activeDraft.version === draft.version
@@ -245,7 +246,7 @@ export const useChat = defineStore('chat', () => {
       const id = pending?.id ?? uid()
       localStorage.setItem(scope + key, JSON.stringify({ id, decision }))
       try {
-        const reply = await api.decide(draft.draftId, id, draft.version, decision)
+        const reply = await api.decide(draft.draftId, id, draft.version, decision, proof)
         rememberTime(reply)
         if (reply.kind === 'payment_status' && reply.data.status === 'processing') {
           await reload()
@@ -259,6 +260,10 @@ export const useChat = defineStore('chat', () => {
         if (refreshed && hasFinalDraftStatus(draft.draftId)) {
           clear()
           return
+        }
+        if (e instanceof ApiError && e.code?.startsWith('SMS_')) {
+          clear()
+          throw e
         }
         if (e instanceof ApiError && e.status === 409) {
           if (

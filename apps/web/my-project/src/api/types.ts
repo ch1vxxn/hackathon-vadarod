@@ -106,7 +106,19 @@ export interface Conversation {
   activeDraft: Draft | null
 }
 export type InputMode = 'text' | 'voice'
+export interface SmsChallenge {
+  challengeId: string
+  maskedPhone: string
+  expiresAt: string
+  resendAt: string
+  demo: boolean
+}
+export interface SmsProof {
+  challengeId: string
+  code: string
+}
 export interface Adapter {
+  requestSms(id: string, version: number): Promise<SmsChallenge>
   create(): Promise<{ conversationId: string }>
   read(id: string): Promise<Conversation>
   send(
@@ -121,6 +133,7 @@ export interface Adapter {
     actionId: string,
     version: number,
     decision: 'confirm' | 'cancel',
+    proof?: SmsProof,
   ): Promise<Message>
   explain(traceId: string): Promise<Message<'explanation'>>
 }

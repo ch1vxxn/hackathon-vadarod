@@ -240,6 +240,7 @@ async function request(path: string, body?: unknown, missingMessage?: string): P
     throw new ApiError(
       res.status,
       (res.status === 404 ? missingMessage : undefined) ??
+        (error?.data.code.startsWith('SMS_') ? error.text : undefined) ??
         errors[res.status] ??
         'Сервис временно недоступен. Повторите запрос.',
       error?.data.currentDraft,
@@ -281,10 +282,25 @@ const live: Adapter = {
     if (!isLiveMessage(value) || value.role !== 'assistant') invalidResponse()
     return value
   },
-  async decide(draftId, actionId, version, decision) {
+  async requestSms(draftId, version) {
+    const value = await request('/drafts/' + id(draftId) + '/sms', { version })
+    if (
+      !object(value) ||
+      !nonEmpty(value.challengeId) ||
+      !nonEmpty(value.maskedPhone) ||
+      !string(value.expiresAt) || !Number.isFinite(Date.parse(value.expiresAt)) ||
+      !string(value.resendAt) || !Number.isFinite(Date.parse(value.resendAt)) ||
+      typeof value.demo !== 'boolean'
+    ) invalidResponse()
+    return {
+      challengeId: value.challengeId, maskedPhone: value.maskedPhone,
+      expiresAt: value.expiresAt, resendAt: value.resendAt, demo: value.demo,
+    }
+  },
+  async decide(draftId, actionId, version, decision, proof) {
     const value = await request(
       '/drafts/' + id(draftId) + '/decision',
-      { actionId, version, decision, channel: 'WEB' },
+      { actionId, version, decision, channel: 'WEB', ...proof },
       'Решение по этому черновику недоступно. Обновите диалог и проверьте черновик.',
     )
     if (!isLiveMessage(value) || value.kind !== 'payment_status' || value.data.draftId !== draftId)

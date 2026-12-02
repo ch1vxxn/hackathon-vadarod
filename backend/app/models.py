@@ -116,6 +116,26 @@ class PaymentDraft(Base):
     details: Mapped[dict[str, Any]] = mapped_column(JSONB)
 
 
+class PaymentSmsChallenge(Base):
+    __tablename__ = "payment_sms_challenges"
+    __table_args__ = (
+        Index("ix_payment_sms_draft_created", "draft_id", "created_at"),
+        Index("ix_payment_sms_owner_created", "owner_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    draft_id: Mapped[UUID] = mapped_column(
+        ForeignKey(PaymentDraft.id, ondelete="CASCADE")
+    )
+    owner_id: Mapped[int] = mapped_column(BigInteger)
+    version: Mapped[int]
+    fingerprint: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    failures: Mapped[int]
+    consumed: Mapped[bool]
+
+
 class PaymentDecision(Base):
     __tablename__ = "payment_decisions"
     __table_args__ = (

@@ -81,13 +81,21 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
         explanationCalls.push(trace)
         return json({ ...explanation, traceId: trace })
       }
+      if (path.endsWith('/sms')) {
+        return json({
+          challengeId: randomUUID(), maskedPhone: '•••• 0138', demo: true,
+          expiresAt: new Date(Date.now() + 180_000).toISOString(),
+          resendAt: new Date(Date.now() + 30_000).toISOString(),
+        })
+      }
       if (path.startsWith('/bubi/v1/drafts/')) {
         const processing = state.messages.findLast(
           (m) => m.kind === 'payment_status' && m.data.status === 'processing',
         )
         if (processing && !state.activeDraft) {
           assert.equal(path, '/bubi/v1/drafts/' + processing.data.draftId + '/decision')
-          assert.deepEqual(req.postDataJSON(), decisions.at(-1))
+          const { challengeId, code, ...initial } = decisions.at(-1)
+          assert.deepEqual(req.postDataJSON(), initial)
           decisions.push(req.postDataJSON())
           processing.data.status = 'executed'
           processing.actions = ['explain']
@@ -241,7 +249,7 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await submit()
     await page.getByText('Новый текст', { exact: true }).waitFor()
     assert.notEqual(attempts.at(-1).clientMessageId, lastId)
-    assert.equal(await page.getByRole('button', { name: 'Подтвердить' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Подтвердить по SMS', exact: true }).count(), 0)
     const mine = page.locator('.response.mine').last()
     assert.match(await mine.locator('time').innerText(), /^\d{2}:\d{2}$/)
     await mine.getByRole('button', { name: 'Копировать сообщение' }).click()
@@ -296,7 +304,7 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     const updated = { ...original, version: 2, amount: '1100.00' }
     await sendReply('Измени сумму на 1100', 'draft', updated, 'Черновик на 1100 BYN готов.')
     await page.getByText('Симуляция · Черновик v2', { exact: true }).waitFor()
-    assert.equal(await page.getByRole('button', { name: 'Подтвердить' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Подтвердить по SMS', exact: true }).count(), 0)
 
     const projection = {
       ...fixture('forecast'),
@@ -343,7 +351,13 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await page.reload()
     await page.getByText('Симуляция · Черновик v2', { exact: true }).waitFor()
 
-    const confirm = page.getByRole('button', { name: 'Подтвердить', exact: true })
+    const confirm = page.getByRole('button', { name: 'Подтвердить по SMS', exact: true })
+    const code = page.getByRole('textbox', { name: /Код на номер/ })
+    const approve = async () => {
+      if (!(await code.count())) await confirm.click()
+      await code.fill('123456')
+      await page.getByRole('button', { name: 'Подтвердить платёж', exact: true }).click()
+    }
     const cancel = page.getByRole('button', { name: 'Отменить', exact: true })
     const lastDraft = state.messages.findLast((message) => message.kind === 'draft')
     lastDraft.actions = ['confirm', 'cancel', 'explain']
@@ -409,9 +423,11 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     assert.equal(await explain.getAttribute('aria-expanded'), 'false')
 
     // History may lag behind the currentDraft returned with the conflict.
+    await confirm.click()
+    await code.waitFor()
     staleView = structuredClone(state)
     state.activeDraft = { ...updated, version: 3, amount: '1200.00' }
-    await confirm.click()
+    await approve()
     await alert.getByText(/Черновик изменился/).waitFor()
     await page.getByText('Симуляция · Черновик v3', { exact: true }).waitFor()
     assert.equal(decisions.length, 1)
@@ -433,24 +449,25 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await page.reload()
 
     failDecision = 'before'
-    await confirm.click()
+    await approve()
     await alert.getByText(/Нет связи/).waitFor()
     await page.reload()
     await cancel.click()
     await alert.getByText(/предыдущего решения/).waitFor()
     assert.equal(decisions.length, 2)
     currentCard.actions = ['cancel']
-    await confirm.click()
+    await approve()
     await alert.getByText(/Действие больше недоступно/).waitFor()
     assert.equal(await confirm.count(), 0)
     assert.equal(decisions.length, 2)
     currentCard.actions = ['confirm', 'cancel']
     await page.reload()
-    await confirm.click()
+    await approve()
     await page.getByRole('heading', { name: 'Принят банком', exact: true }).waitFor()
     assert.equal(await page.getByRole('heading', { name: 'Исполнен', exact: true }).count(), 0)
     assert.equal(decisions[2].version, 3)
-    assert.deepEqual(decisions[1], decisions[2])
+    assert.equal(decisions[1].actionId, decisions[2].actionId)
+    assert.equal(decisions[2].code, "123456")
     assert.notEqual(decisions[0].actionId, decisions[1].actionId)
 
     await sendReply(
@@ -506,11 +523,11 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await input.fill('Подготовь новый черновик')
     await submit()
     failDecision = 'lag'
-    await confirm.click()
+    await approve()
     await alert.getByText(/пока не появился в истории/).waitFor()
     assert.equal(decisions.length, 5)
-    await confirm.click()
-    await confirm.waitFor({ state: 'hidden' })
+    await approve()
+    await code.waitFor({ state: 'hidden' })
     assert.equal(await page.getByRole('heading', { name: 'Принят банком', exact: true }).count(), 2)
     assert.equal(decisions.length, 5)
     const accepted = state.messages.findLast((message) => message.kind === 'payment_status')
@@ -529,7 +546,7 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await input.fill('Подготовь новый платёж')
     await submit()
     failDecision = 'processingLost'
-    await confirm.click()
+    await approve()
     await alert.getByText(/Нет связи/).waitFor()
     await page.reload()
     const messageCount = attempts.length

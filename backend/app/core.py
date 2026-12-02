@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     bubi_chat_url: str = ""
     bubi_chat_model: str = "qwen3.8-27b-mlx"
     bubi_chat_api_key: SecretStr = SecretStr("")
+    bubi_sms_mode: Literal["demo", "twilio"] = "demo"
+    bubi_sms_account_sid: str = ""
+    bubi_sms_auth_token: SecretStr = SecretStr("")
+    bubi_sms_from: str = ""
     bubi_rag_enabled: bool = True
     bubi_demo_fault: Literal[
         "", "documents_500", "drop_create", "drop_sign", "reject_sign"

@@ -1,6 +1,7 @@
 // Run against Vite in live mode and a freshly reset BUBI demo database.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { execSync } from 'node:child_process'
 import { chromium } from 'playwright'
 
 async function rehearse() {
@@ -31,6 +32,16 @@ async function rehearse() {
     return response.json()
   }
 
+  const requestCode = async () => {
+    const [sms] = await Promise.all([waitPost('/sms'), button('Подтвердить по SMS').click()])
+    assert.equal(sms.status(), 200)
+    const command = process.env.BUBI_SMS_INBOX_COMMAND ||
+      'docker compose --project-directory ../../../backend exec -T api python -m app.cli sms-inbox 2000000020'
+    const code = execSync(command, { encoding: 'utf8' }).trim().match(/[0-9]{6}$/)?.[0]
+    assert.ok(code, 'No demo SMS code returned by sms-inbox.')
+    await page.getByRole('textbox', { name: /Код на номер/ }).fill(code)
+  }
+
   try {
     await page.route('**/*', (route) =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
@@ -41,6 +52,7 @@ async function rehearse() {
     await send('Подготовь платёж на 1 000 BYN по тому же договору')
     const draft = await send('С первого счёта')
     assert.equal(draft.data.amount, '1000.00')
+    await requestCode()
     const storage = await page.evaluate(() => {
       const key = Object.keys(localStorage).find((item) => item.endsWith(':selected'))
       return key && JSON.parse(localStorage[key])
@@ -50,7 +62,7 @@ async function rehearse() {
       data: { clientMessageId: randomUUID(), text: 'Измени сумму на 1 100 BYN', channel: 'IOS' },
     })
     assert.equal(ios.status(), 200)
-    const [conflict] = await Promise.all([waitPost('/decision'), button('Подтвердить').click()])
+    const [conflict] = await Promise.all([waitPost('/decision'), button('Подтвердить платёж').click()])
     assert.equal(conflict.status(), 409)
     assert.equal((await conflict.json()).data.currentDraft.version, 2)
     await page.getByRole('alert').waitFor()
@@ -70,7 +82,8 @@ async function rehearse() {
     assert.match((await explanation.json()).text, /23050.00/)
     await page.getByText('Основание ответа').waitFor()
 
-    const [payment] = await Promise.all([waitPost('/decision'), button('Подтвердить').click()])
+    await requestCode()
+    const [payment] = await Promise.all([waitPost('/decision'), button('Подтвердить платёж').click()])
     assert.equal(payment.status(), 200)
     const result = await payment.json()
     assert.equal(result.data.status, 'executed')
@@ -100,12 +113,14 @@ async function rehearse() {
       await send('Подготовь платёж на 100 BYN по тому же договору')
       const manualDraft = await send('С первого счёта')
       assert.equal(manualDraft.kind, 'draft')
-      const sent = page.waitForRequest(req => req.url().endsWith('/messages') && req.method() === 'POST')
-      const confirmed = await send('да')
-      const body = (await sent).postDataJSON()
+      await input.fill('да')
+      const [blocked] = await Promise.all([waitPost('/messages'), button('Отправить').click()])
+      const body = blocked.request().postDataJSON()
       assert.equal(body.inputMode, 'text')
       assert.deepEqual(body.draftRef, { draftId: manualDraft.data.draftId, version: manualDraft.data.version })
-      assert.equal(confirmed.data.status, 'executed')
+      assert.equal(blocked.status(), 422)
+      assert.equal((await blocked.json()).data.code, 'SMS_REQUIRED')
+      assert.equal((await (await context.request.get(endpoint)).json()).activeDraft.draftId, manualDraft.data.draftId)
     }
     if (target) await page.waitForTimeout(1800)
     console.log(

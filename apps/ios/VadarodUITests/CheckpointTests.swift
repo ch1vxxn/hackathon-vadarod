@@ -34,7 +34,7 @@ final class CheckpointTests: XCTestCase {
         XCTAssertTrue(element(containing: peer.amount + " " + peer.currency, in: app).exists)
         XCTAssertTrue(element(containing: "Версия, " + String(peer.version), in: app).exists)
         XCTAssertTrue(element(containing: peer.recipientAccount, in: app).exists)
-        XCTAssertTrue(app.buttons["Подтвердить"].exists)
+        XCTAssertTrue(app.buttons["Подтвердить по SMS"].exists)
         XCTAssertTrue(app.buttons["Отмена"].exists)
         XCUIDevice.shared.press(.home)
         let updated = try await Self.webDraft(token: token)
@@ -128,7 +128,7 @@ final class CheckpointTests: XCTestCase {
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         XCTAssertTrue(ownText.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["openDraft"].exists)
-        XCTAssertFalse(app.buttons["Подтвердить"].exists)
+        XCTAssertFalse(app.buttons["Подтвердить по SMS"].exists)
     }
 
     private struct HistoryMessage: Decodable {

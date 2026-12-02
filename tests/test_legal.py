@@ -7,7 +7,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import text
-from test_payment_decisions import decision_url, draft
+from test_payment_decisions import decision_url, draft, sms_proof
 from test_payment_drafts import FIRST_ACCOUNT, open_chat, send
 
 from app import forecast, legal_workflow
@@ -163,6 +163,7 @@ async def test_executed_draft_is_not_charged_again_in_forecast(
             "actionId": str(uuid4()),
             "version": 1,
             "decision": "confirm",
+            **await sms_proof(client, auth, draft_id),
             "channel": "IOS",
         },
     )

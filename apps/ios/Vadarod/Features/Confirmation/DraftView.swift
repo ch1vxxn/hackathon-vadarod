@@ -31,7 +31,7 @@ struct DraftView: View {
                         }
                         .padding(16).glass()
 
-                        decisions(draft)
+                        decisions(draft).id("\(draft.draftId):\(draft.version)")
                     }
                 } else {
                     ContentUnavailableView("Черновик закрыт", systemImage: "doc.badge.clock",
@@ -56,8 +56,7 @@ struct DraftView: View {
         let actions = model.conversation?.actions(for: draft) ?? []
         VStack(spacing: 12) {
             if actions.contains("confirm") {
-                Button("Подтвердить") { model.decide("confirm", on: draft) }
-                    .buttonStyle(PrimaryButton())
+                SmsConfirmationView(model: model, draft: draft)
             }
             if actions.contains("cancel") {
                 Button("Отмена") { model.decide("cancel", on: draft) }
@@ -65,5 +64,67 @@ struct DraftView: View {
             }
         }
         .disabled(!model.ready)
+    }
+}
+
+
+private struct SmsConfirmationView: View {
+    let model: ChatViewModel
+    let draft: Draft
+    @State private var challenge: APIClient.SmsChallenge?
+    @State private var code = ""
+    @State private var notice: String?
+    @State private var sending = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let challenge {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let expired = context.date >= challenge.date(challenge.expiresAt)
+                    Text("Код на номер \(challenge.maskedPhone)")
+                    TextField("Код из SMS", text: $code)
+                        .keyboardType(.numberPad)
+                        .textContentType(.oneTimeCode)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(expired || model.working || sending)
+                    if challenge.demo {
+                        Text("Тестовое SMS доступно в терминале сервера через sms-inbox.")
+                            .font(.caption)
+                    }
+                    if expired { Text("Код истёк. Запросите новый.").font(.caption) }
+                    Button("Подтвердить платёж") {
+                        model.decide("confirm", on: draft, challengeId: challenge.challengeId, code: code)
+                        code = ""
+                    }
+                    .buttonStyle(PrimaryButton())
+                    .disabled(expired || model.working || sending ||
+                              code.range(of: "^[0-9]{6}$", options: .regularExpression) == nil)
+                    Button("Отправить снова") { send() }
+                        .buttonStyle(SecondaryButton())
+                        .disabled(context.date < challenge.date(challenge.resendAt) || model.working || sending)
+                }
+            } else {
+                Button("Подтвердить по SMS") { send() }
+                    .buttonStyle(PrimaryButton())
+                    .disabled(model.working || sending)
+            }
+            if let notice { Text(notice).font(.caption) }
+        }
+    }
+
+    private func send() {
+        sending = true
+        notice = nil
+        Task {
+            defer { sending = false }
+            do {
+                challenge = try await model.requestSms(for: draft)
+                code = ""
+            } catch let error as APIError {
+                notice = error.notice
+            } catch {
+                notice = "Не удалось отправить SMS."
+            }
+        }
     }
 }

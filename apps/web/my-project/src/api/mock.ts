@@ -1,5 +1,5 @@
 import fixtures from './fixtures.json'
-import { ApiError, uid, type Adapter, type Conversation, type Kind, type Message } from './types'
+import { ApiError, uid, type Adapter, type Conversation, type Kind, type Message, type SmsChallenge } from './types'
 interface Demo extends Conversation {
   replies: Record<string, Message>
 }
@@ -21,7 +21,22 @@ function findConversation(test: (c: Demo) => boolean) {
   }
   throw new ApiError(404, 'Данные не найдены.')
 }
+const demoCodes = new Map<string, SmsChallenge & { version: number }>()
 export const adapter: Adapter = {
+  async requestSms(id, version) {
+    findConversation((c) => c.activeDraft?.draftId === id && c.activeDraft.version === version)
+    const previous = demoCodes.get(id)
+    const now = Date.now()
+    if (previous?.version === version && Date.parse(previous.resendAt) > now)
+      throw new ApiError(429, 'Подождите 30 секунд перед повторной отправкой.')
+    const challenge = {
+      version, challengeId: uid(), maskedPhone: '•••• 0138', demo: true,
+      expiresAt: new Date(now + 180_000).toISOString(),
+      resendAt: new Date(now + 30_000).toISOString(),
+    }
+    demoCodes.set(id, challenge)
+    return challenge
+  },
   async create() {
     const conversationId = uid()
     save({ conversationId, messages: [], activeDraft: null, replies: {} })
@@ -81,7 +96,7 @@ export const adapter: Adapter = {
     save(c)
     return answer
   },
-  async decide(id, actionId, version, decision) {
+  async decide(id, actionId, version, decision, proof) {
     const c = findConversation(
       (c) =>
         Boolean(c.replies[actionId]) ||
@@ -94,6 +109,15 @@ export const adapter: Adapter = {
         'Черновик изменён. Проверьте актуальное состояние.',
         c.activeDraft ?? undefined,
       )
+    if (decision === 'confirm') {
+      const current = demoCodes.get(id)
+      if (!current || current.version !== version || current.challengeId !== proof?.challengeId ||
+          Date.parse(current.expiresAt) <= Date.now())
+        throw new ApiError(410, 'Код больше не действует. Запросите новый.', undefined, undefined, 'SMS_EXPIRED')
+      if (proof.code !== '123456')
+        throw new ApiError(400, 'Неверный код.', undefined, undefined, 'SMS_INVALID')
+    }
+    demoCodes.delete(id)
     const answer = sample('payment_status')
     answer.data.draftId = id
     if (decision === 'cancel') {

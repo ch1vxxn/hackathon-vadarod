@@ -203,12 +203,18 @@ final class ChatViewModel {
         }
     }
 
-    func decide(_ decision: String, on draft: Draft) {
+    func requestSms(for draft: Draft) async throws -> APIClient.SmsChallenge {
+        try await APIClient(settings: settings).requestSms(draftId: draft.draftId, version: draft.version)
+    }
+
+    func decide(_ decision: String, on draft: Draft, challengeId: UUID? = nil, code: String? = nil) {
         guard !busy, ready, conversation?.activeDraft == draft,
               conversation?.actions(for: draft).contains(decision) == true else { return }
         let previous = pendingDecision
         let same = previous?.id == draft.draftId && previous?.body.version == draft.version && previous?.body.decision == decision
-        let body = (same ? previous?.body : nil) ?? APIClient.Decision(actionId: UUID(), version: draft.version, decision: decision)
+        var body = (same ? previous?.body : nil) ?? APIClient.Decision(actionId: UUID(), version: draft.version, decision: decision)
+        body.challengeId = challengeId
+        body.code = code
         submitDecision(body, id: draft.draftId)
     }
 
@@ -225,7 +231,10 @@ final class ChatViewModel {
     }
 
     private func submitDecision(_ body: APIClient.Decision, id: String, refreshFirst: Bool = false) {
-        pendingDecision = (id, body)
+        var replay = body
+        replay.challengeId = nil
+        replay.code = nil
+        pendingDecision = (id, replay)
         notice = nil
         run {
             do {
@@ -239,7 +248,7 @@ final class ChatViewModel {
                 if body.decision == "confirm", case let .status(status) = message.payload, status.status == "executed" {
                     Logger(subsystem: "com.vadarod.bubi", category: "Confirmation").info("event=confirmed documentId=\(status.documentId.map(String.init) ?? "—", privacy: .private) confirmedAt=\(Date().ISO8601Format(), privacy: .public)")
                 }
-            } catch APIError.server(409, let text) {
+            } catch let APIError.server(status, text) where [400, 409, 410, 422, 429].contains(status) {
                 self.pendingDecision = nil
                 self.notice = text ?? "Черновик изменился. Проверьте реквизиты ещё раз."
             } catch {

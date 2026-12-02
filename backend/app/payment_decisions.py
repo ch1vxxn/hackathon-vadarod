@@ -21,6 +21,7 @@ from app.models import (
     PaymentDecision,
     PaymentDraft,
 )
+from app.payment_sms import verify_challenge
 from app.payment_workflow import PENDING, active_draft, draft_view
 from app.schemas import DocumentView
 from app.services import CURRENCIES
@@ -68,6 +69,49 @@ async def previous_decision(
     ).one_or_none()
 
 
+async def lock_draft(
+    session: AsyncSession,
+    owner: int,
+    draft_id: UUID,
+    conversation_id: UUID | None = None,
+) -> tuple[Conversation, PaymentDraft]:
+    candidate = await session.get(PaymentDraft, draft_id)
+    if (
+        candidate is None
+        or candidate.owner_id != owner
+        or (
+            conversation_id is not None and candidate.conversation_id != conversation_id
+        )
+    ):
+        raise ApiError(404, "DRAFT_NOT_FOUND", "Черновик недоступен.")
+    conversation = await session.scalar(
+        select(Conversation)
+        .where(
+            Conversation.id == candidate.conversation_id,
+            Conversation.owner_id == owner,
+        )
+        .with_for_update()
+    )
+    if conversation is None:
+        raise ApiError(404, "DRAFT_NOT_FOUND", "Черновик недоступен.")
+    draft = await session.get(PaymentDraft, draft_id, populate_existing=True)
+    assert draft is not None
+    return conversation, draft
+
+
+async def require_pending(
+    session: AsyncSession, conversation: Conversation, draft: PaymentDraft, version: int
+) -> None:
+    if draft.version != version or draft.status != PENDING:
+        current = (await active_draft(session, conversation)) or draft
+        raise ApiError(
+            409,
+            "STALE_VERSION",
+            "Карточка обновилась. Проверьте её состояние.",
+            data={"currentDraft": draft_view(current).model_dump(mode="json")},
+        )
+
+
 async def decide(
     session: AsyncSession,
     bank: BankGateway,
@@ -79,32 +123,15 @@ async def decide(
     reply: SendMessage | None = None,
 ) -> Message:
     origin: Origin = "text" if reply else "button"
-    body = (reply or request).model_dump(mode="json", exclude_none=True)
+    body = (reply or request).model_dump(
+        mode="json", exclude_none=True, exclude={"challengeId", "code"}
+    )
     rejected: ApiError | None = None
     decision_id: UUID | None = None
     async with session.begin():
-        candidate = await session.get(PaymentDraft, draft_id)
-        if (
-            candidate is None
-            or candidate.owner_id != owner
-            or (
-                conversation_id is not None
-                and candidate.conversation_id != conversation_id
-            )
-        ):
-            raise ApiError(404, "DRAFT_NOT_FOUND", "Черновик недоступен.")
-        conversation = await session.scalar(
-            select(Conversation)
-            .where(
-                Conversation.id == candidate.conversation_id,
-                Conversation.owner_id == owner,
-            )
-            .with_for_update()
+        conversation, draft = await lock_draft(
+            session, owner, draft_id, conversation_id
         )
-        if conversation is None:
-            raise ApiError(404, "DRAFT_NOT_FOUND", "Черновик недоступен.")
-        draft = await session.get(PaymentDraft, draft_id, populate_existing=True)
-        assert draft is not None
         try:
             row = await _find_or_record(
                 session,
@@ -166,15 +193,16 @@ async def _find_or_record(
         raise ApiError(
             409, "IDEMPOTENCY_CONFLICT", "Этот clientMessageId уже использован."
         )
-    if draft.version != request.version or draft.status != PENDING:
-        current = (await active_draft(session, conversation)) or draft
-        raise ApiError(
-            409,
-            "STALE_VERSION",
-            "Карточка обновилась. Проверьте её состояние.",
-            data={"currentDraft": draft_view(current).model_dump(mode="json")},
+    await require_pending(session, conversation, draft, request.version)
+    challenge = None
+    if request.decision == "confirm":
+        challenge = await verify_challenge(
+            session, draft, request.challengeId, request.code
         )
-    return await _record(session, conversation, draft, request, origin, body, reply)
+    decision = await _record(session, conversation, draft, request, origin, body, reply)
+    if challenge is not None:
+        challenge.consumed = True
+    return decision
 
 
 async def _record(
@@ -268,6 +296,7 @@ async def _record(
         "recorded",
         decision=row.decision,
         channel=row.channel,
+        confirmationMethod="OTP_SMS" if row.decision == "confirm" else None,
         actionId=str(row.action_id),
         draftId=str(row.draft_id),
         draftVersion=row.version,

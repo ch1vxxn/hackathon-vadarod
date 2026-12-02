@@ -25,6 +25,14 @@ class DraftDecision(BaseModel):
     version: int = Field(ge=1)
     decision: Literal["confirm", "cancel"]
     channel: Literal["WEB", "IOS"]
+    challengeId: UUID | None = None
+    code: str | None = Field(default=None, pattern=r"^[0-9]{6}$", exclude=True, repr=False)
+
+
+class SmsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
 
 
 class SendMessage(BaseModel):

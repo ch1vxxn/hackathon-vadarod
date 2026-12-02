@@ -12,7 +12,14 @@ from test_payment_drafts import FIRST_ACCOUNT, open_chat, send
 from app.core import get_settings
 from app.local_chat import LocalChat
 from app.main import app
-from app.models import BankWriteReceipt, Document, PaymentDecision, TraceEvent
+from app.models import (
+    BankWriteReceipt,
+    Document,
+    PaymentDecision,
+    PaymentSmsChallenge,
+    TraceEvent,
+)
+from app.payment_sms import challenge_code
 
 
 async def draft(client: httpx.AsyncClient, auth: dict[str, str]) -> tuple[str, str]:
@@ -25,6 +32,22 @@ async def draft(client: httpx.AsyncClient, auth: dict[str, str]) -> tuple[str, s
 
 def decision_url(draft_id: str) -> str:
     return f"/bubi/v1/drafts/{draft_id}/decision"
+
+
+async def sms_proof(
+    client: httpx.AsyncClient, auth: dict[str, str], draft_id: str, version: int = 1
+) -> dict[str, str]:
+    response = await client.post(
+        f"/bubi/v1/drafts/{draft_id}/sms", headers=auth, json={"version": version}
+    )
+    assert response.status_code == 200, response.json()
+    data = response.json()
+    assert data["maskedPhone"] == "•••• 0138"
+    assert "code" not in data
+    async with app.state.sessions() as session:
+        challenge = await session.get(PaymentSmsChallenge, UUID(data["challengeId"]))
+        assert challenge is not None
+        return {"challengeId": data["challengeId"], "code": challenge_code(challenge)}
 
 
 @pytest.mark.parametrize(
@@ -52,6 +75,7 @@ async def test_repetition_reuses_the_executed_payment_in_the_same_chat(
             "version": 1,
             "decision": "confirm",
             "channel": "WEB",
+            **await sms_proof(client, auth, draft_id),
         },
     )
     assert executed.status_code == 200
@@ -127,6 +151,7 @@ async def test_two_channels_confirm_one_version(
         "version": 1,
         "decision": "confirm",
         "channel": "WEB",
+        **await sms_proof(client, auth, draft_id),
     }
     ios_body = {**web_body, "actionId": str(uuid4()), "channel": "IOS"}
     web, ios = await asyncio.gather(
@@ -182,6 +207,7 @@ async def test_recovers_committed_bank_step(
         "version": 1,
         "decision": "confirm",
         "channel": "WEB",
+        **await sms_proof(client, auth, draft_id),
     }
     url = decision_url(draft_id)
     first = (await client.post(url, json=body, headers=auth)).json()
@@ -192,7 +218,10 @@ async def test_recovers_committed_bank_step(
         assert (
             await session.scalar(select(func.count()).select_from(PaymentDecision)) == 1
         )
-    final = (await client.post(url, json=body, headers=auth)).json()
+    replay = {
+        key: value for key, value in body.items() if key not in {"code", "challengeId"}
+    }
+    final = (await client.post(url, json=replay, headers=auth)).json()
     assert final["data"]["status"] == "executed"
     assert first["traceId"] == final["traceId"]
     assert first["messageId"] == final["messageId"]
@@ -281,9 +310,11 @@ async def test_text_requires_card_context_and_cancellation_never_writes(
             "draftRef": {"draftId": new_draft, "version": 1},
         },
     )
-    assert confirmed.json()["data"]["status"] == "executed"
-    messages = (await client.get(new_chat, headers=auth)).json()["messages"]
-    assert messages[-2]["text"] == "да" and messages[-1] == confirmed.json()
+    assert confirmed.status_code == 422
+    assert confirmed.json()["data"]["code"] == "SMS_REQUIRED"
+    history = (await client.get(new_chat, headers=auth)).json()
+    assert history["activeDraft"]["draftId"] == new_draft
+    assert not any(m["kind"] == "payment_status" for m in history["messages"])
 
 
 async def test_bank_rejection_and_historical_explanation(
@@ -309,6 +340,7 @@ async def test_bank_rejection_and_historical_explanation(
             "version": 1,
             "decision": "confirm",
             "channel": "WEB",
+            **await sms_proof(client, auth, draft_id),
         },
     )
     assert response.json()["data"]["status"] == "rejected"
@@ -353,3 +385,93 @@ async def test_bank_500_and_empty_search_have_actionable_explanations(
         f"/bubi/v1/traces/{empty['traceId']}/explanation", headers=auth
     )
     assert "2020-01-01" in why.json()["text"] and "другой период" in why.json()["text"]
+
+
+async def test_sms_rejects_wrong_and_stale_codes(
+    client: httpx.AsyncClient,
+    headers: Callable[..., dict[str, str]],
+) -> None:
+    auth = headers()
+    chat, draft_id = await draft(client, auth)
+    sms_url = f"/bubi/v1/drafts/{draft_id}/sms"
+    forbidden = await client.post(
+        sms_url, headers=headers(2000000022), json={"version": 1}
+    )
+    assert forbidden.status_code == 404
+    proof = await sms_proof(client, auth, draft_id)
+    body = {
+        "actionId": str(uuid4()),
+        "version": 1,
+        "decision": "confirm",
+        "channel": "WEB",
+    }
+    cooldown = await client.post(sms_url, headers=auth, json={"version": 1})
+    assert cooldown.status_code == 429
+    wrong_code = f"{(int(proof['code']) + 1) % 1_000_000:06d}"
+    for attempt in range(5):
+        wrong = await client.post(
+            decision_url(draft_id),
+            headers=auth,
+            json={**body, **proof, "code": wrong_code},
+        )
+        assert wrong.status_code == (429 if attempt == 4 else 400)
+    locked = await client.post(
+        decision_url(draft_id), headers=auth, json={**body, **proof}
+    )
+    assert locked.json()["data"]["code"] == "SMS_LIMIT"
+    assert (await send(client, chat, auth, "Измени сумму на 1 100 BYN")).json()["data"][
+        "version"
+    ] == 2
+    stale = await client.post(
+        decision_url(draft_id), headers=auth, json={**body, **proof}
+    )
+    assert stale.status_code == 409
+    wrong_version = await client.post(
+        decision_url(draft_id), headers=auth, json={**body, **proof, "version": 2}
+    )
+    assert wrong_version.status_code == 410
+    async with app.state.sessions() as session:
+        assert (
+            await session.scalar(select(func.count()).select_from(BankWriteReceipt))
+            == 0
+        )
+
+
+async def test_sms_resend_and_expiration(
+    client: httpx.AsyncClient,
+    headers: Callable[..., dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app import payment_sms
+
+    auth = headers()
+    _, draft_id = await draft(client, auth)
+    first = await sms_proof(client, auth, draft_id)
+    monkeypatch.setattr(payment_sms, "RESEND", timedelta(0))
+    second = await sms_proof(client, auth, draft_id)
+    assert first["challengeId"] != second["challengeId"]
+    decision = {
+        "actionId": str(uuid4()),
+        "version": 1,
+        "decision": "confirm",
+        "channel": "WEB",
+    }
+    superseded = await client.post(
+        decision_url(draft_id), headers=auth, json={**decision, **first}
+    )
+    assert superseded.status_code == 410
+    async with app.state.sessions.begin() as session:
+        challenge = await session.get(PaymentSmsChallenge, UUID(second["challengeId"]))
+        assert challenge is not None
+        challenge.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    expired = await client.post(
+        decision_url(draft_id), headers=auth, json={**decision, **second}
+    )
+    assert expired.status_code == 410
+    async with app.state.sessions() as session:
+        assert (
+            await session.scalar(select(func.count()).select_from(BankWriteReceipt))
+            == 0
+        )

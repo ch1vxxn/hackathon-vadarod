@@ -18,7 +18,11 @@ from app.models import (
     Counterparty,
     Document,
     PaymentDecision,
+    PaymentDraft,
+    PaymentSmsChallenge,
 )
+from app.payment_sms import challenge_code, payment_phone
+from app.payment_workflow import PENDING
 from app.schemas import BankFixture
 
 FIXTURE_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "bank.json"
@@ -60,6 +64,7 @@ async def load_fixture(
                         "Для сброса после платёжных решений остановите API и используйте reset --all."
                     )
                 for table in (
+                    PaymentSmsChallenge,
                     Document,
                     ClientCounterparty,
                     Account,
@@ -127,6 +132,37 @@ async def load_fixture(
         await engine.dispose()
 
 
+async def read_sms(client_id: int) -> str:
+    settings = get_settings()
+    if settings.bubi_sms_mode != "demo":
+        raise ValueError("Входящие SMS доступны только в деморежиме.")
+    engine = create_async_engine(settings.database_url, hide_parameters=True)
+    try:
+        async with async_sessionmaker(engine)() as session:
+            now = datetime.now(UTC)
+            row = await session.scalar(
+                select(PaymentSmsChallenge)
+                .join(PaymentDraft, PaymentDraft.id == PaymentSmsChallenge.draft_id)
+                .where(PaymentSmsChallenge.owner_id == client_id)
+                .order_by(
+                    PaymentSmsChallenge.created_at.desc(), PaymentSmsChallenge.id.desc()
+                )
+                .limit(1)
+            )
+            if row is not None and not row.consumed and row.expires_at > now:
+                draft = await session.get(PaymentDraft, row.draft_id)
+                if (
+                    draft is not None
+                    and draft.status == PENDING
+                    and draft.version == row.version
+                ):
+                    phone = payment_phone(await session.get(Client, client_id))
+                    return f"Тестовое SMS на {phone}. Код {challenge_code(row)}"
+            raise ValueError("У клиента нет действующего тестового SMS.")
+    finally:
+        await engine.dispose()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Управление локальными демоданными BUBI"
@@ -139,6 +175,8 @@ def main() -> None:
     legal.add_argument("--file", type=Path, default=CORPUS_PATH)
     token = commands.add_parser("token")
     token.add_argument("client_id", type=int)
+    sms = commands.add_parser("sms-inbox")
+    sms.add_argument("client_id", type=int)
     args = parser.parse_args()
     if args.command == "token":
         settings = get_settings()
@@ -156,6 +194,11 @@ def main() -> None:
                 algorithm="HS256",
             )
         )
+    elif args.command == "sms-inbox":
+        try:
+            print(asyncio.run(read_sms(args.client_id)))
+        except ValueError as error:
+            parser.error(str(error))
     elif args.command == "legal-load":
         try:
             corpus = Corpus.model_validate_json(args.file.read_bytes())

@@ -37,7 +37,33 @@ struct APIClient: Sendable {
         var draftRef: DraftRef?
         let channel = "IOS"
     }
-    struct Decision: Encodable { let actionId: UUID; let version: Int; let decision: String; let channel = "IOS" }
+    struct Decision: Encodable {
+        let actionId: UUID
+        let version: Int
+        let decision: String
+        let channel = "IOS"
+        var challengeId: UUID? = nil
+        var code: String? = nil
+    }
+    struct SmsRequest: Encodable { let version: Int }
+    struct SmsChallenge: Decodable {
+        let challengeId: UUID
+        let maskedPhone: String
+        let expiresAt: String
+        let resendAt: String
+        let demo: Bool
+
+        func date(_ value: String) -> Date {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions.insert(.withFractionalSeconds)
+            return formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value) ?? .distantPast
+        }
+    }
+
+    func requestSms(draftId: String, version: Int) async throws -> SmsChallenge {
+        let body = try JSONEncoder().encode(SmsRequest(version: version))
+        return try await request(["drafts", draftId, "sms"], body: body).decode(SmsChallenge.self)
+    }
 
     func request(_ path: [String], body: Data? = nil) async throws -> Reply {
         guard let base = settings.url, !settings.token.isEmpty else { throw APIError.settings }
