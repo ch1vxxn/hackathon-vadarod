@@ -327,12 +327,6 @@ nav a.router-link-active {
 .chat-page::-webkit-scrollbar {
   display: none;
 }
-.chat-history {
-  overflow: hidden;
-}
-.chat-history .transcript {
-  min-height: 0;
-}
 .welcome {
   flex: 1;
 }
@@ -1223,34 +1217,6 @@ aside {
     grid-auto-rows: max-content;
   }
 }
-@media (max-height: 780px) {
-  .chat-welcome {
-    padding-block: clamp(8px, 2.3vh, 20px);
-    gap: clamp(8px, 1.8vh, 16px);
-  }
-  .chat-welcome .hero {
-    min-height: 0;
-    padding-block: clamp(10px, 3vh, 24px);
-  }
-  .chat-welcome .hero h1 {
-    font-size: clamp(22px, min(6vw, 6vh), 44px);
-    margin-block: 8px;
-  }
-  .chat-welcome .hero .orb {
-    --orb: clamp(62px, min(18vw, 23vh), 175px);
-  }
-  .chat-welcome .quick-title {
-    margin-block: 12px 6px;
-  }
-  .chat-welcome .quick {
-    min-height: 0;
-    padding-block: 7px;
-    gap: 6px;
-  }
-  .chat-welcome .suggestions {
-    margin-top: 6px;
-  }
-}
 @media (max-width: 640px) {
   nav > a,
   nav .history-link {
@@ -1267,33 +1233,5 @@ aside {
     margin: 0;
     width: 12px;
     height: 11px;
-  }
-}
-@media (max-height: 560px) {
-  .chat-welcome {
-    padding-block: 8px;
-    gap: 8px;
-  }
-  .chat-welcome .hero {
-    padding-block: 8px;
-  }
-  .chat-welcome .hero h1 {
-    margin-block: 4px;
-    font-size: clamp(20px, 4.6vh, 30px);
-  }
-  .chat-welcome .hero .orb {
-    --orb: clamp(54px, min(18vw, 16vh), 90px);
-  }
-  .chat-welcome .quick-title {
-    margin-block: 8px 4px;
-  }
-  .chat-welcome .quick-grid {
-    gap: 5px;
-  }
-  .chat-welcome .quick {
-    padding-block: 4px;
-  }
-  .chat-welcome .composer {
-    padding-block: 4px;
   }
 }
