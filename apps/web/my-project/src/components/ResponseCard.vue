@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { Check, Copy, Pencil, ThumbsDown, ThumbsUp } from 'lucide-vue-next'
 import type { Message, Draft, SmsProof } from '../api/types'
 import { scope } from '../api/client'
+import ReplyText from './ReplyText.vue'
 import PaymentSms from './cards/PaymentSms.vue'
 import DraftCard from './cards/DraftCard.vue'
 import ForecastCard from './cards/ForecastCard.vue'
@@ -14,6 +15,8 @@ import ErrorCard from './cards/ErrorCard.vue'
 import ClarificationCard from './cards/ClarificationCard.vue'
 const props = defineProps<{
   m: Message
+  visibleUntil?: number
+  explanationVisibleUntil?: number
   active?: Draft | null
   busy: boolean
   canChoose?: boolean
@@ -91,15 +94,18 @@ const active = computed(() =>
     <ClarificationCard
       v-if="m.kind === 'clarification'"
       :text="m.text"
+      :visible-until="visibleUntil"
       :data="m.data"
       :can-choose="canChoose && !busy"
       @choose="emit('edit', $event)"
-    /><ErrorCard v-else-if="m.kind === 'error'" :text="m.text" />
+    /><ErrorCard v-else-if="m.kind === 'error'" :text="m.text" :visible-until="visibleUntil" />
     <p
       v-else-if="m.kind !== 'explanation' || !m.data.steps.length"
       class="message-text"
       :class="{ 'message-bubble': m.role === 'user' }"
-    >{{ m.text }}</p>
+    >
+      <ReplyText :text="m.text" :visible-until="m.text === props.m.text ? visibleUntil : undefined" />
+    </p>
     <DraftCard v-if="m.kind === 'draft'" :data="active ?? m.data" /><ForecastCard
       v-if="m.kind === 'forecast'"
       :data="m.data"
@@ -108,7 +114,7 @@ const active = computed(() =>
       v-if="m.kind === 'payment_status'"
       :data="m.data"
     />
-    <ExplanationCard v-if="m.kind === 'explanation'" :data="m.data" :trace="m.traceId" /><SearchCard
+    <ExplanationCard v-if="m.kind === 'explanation'" :data="m.data" :trace="m.traceId" :visible-until="visibleUntil" /><SearchCard
       v-if="m.kind === 'search_result'"
       :data="m.data"
     />
@@ -198,8 +204,14 @@ const active = computed(() =>
       <div v-if="explanation" class="explanation-reveal">
         <div class="explanation-content">
           <div class="message-explanation">
-            <p v-if="!explanation.data.steps.length">{{ explanation.text }}</p>
-            <ExplanationCard :data="explanation.data" :trace="explanation.traceId" />
+            <p v-if="!explanation.data.steps.length">
+              <ReplyText :text="explanation.text" :visible-until="explanationVisibleUntil" />
+            </p>
+            <ExplanationCard
+              :data="explanation.data"
+              :trace="explanation.traceId"
+              :visible-until="explanationVisibleUntil"
+            />
           </div>
         </div>
       </div>
@@ -208,6 +220,9 @@ const active = computed(() =>
 </template>
 
 <style scoped>
+.message-text:not(.message-bubble) {
+  white-space: pre-wrap;
+}
 .message-bubble {
   padding: 11px 18px;
   background: var(--mint);

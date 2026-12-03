@@ -1,12 +1,28 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { Message } from '../../api/types'
-defineProps<{ data: Message<'explanation'>['data']; trace: string }>()
+import ReplyText from '../ReplyText.vue'
+
+const props = defineProps<{ data: Message<'explanation'>['data']; trace: string; visibleUntil?: number }>()
+const steps = computed(() => {
+  let offset = 0
+  return props.data.steps.map((text) => {
+    const step = { text, offset }
+    offset += text.length + 1
+    return step
+  })
+})
 </script>
 <template>
   <section class="details">
     <h3>Основание ответа</h3>
     <ol v-if="data.steps.length" class="explanation-steps">
-      <li v-for="s in data.steps" :key="s">{{ s }}</li>
+      <li v-for="step in steps" :key="step.offset">
+        <ReplyText
+          :text="step.text"
+          :visible-until="visibleUntil === undefined ? undefined : Math.max(0, visibleUntil - step.offset)"
+        />
+      </li>
     </ol>
     <p v-if="data.sources.length">Источники · {{ data.sources.join(', ') }}</p>
     <p v-for="a in data.assumptions" :key="a">Допущение · {{ a }}</p>

@@ -193,11 +193,24 @@ try {
   assert.notEqual(second.body.clientMessageId, first.body.clientMessageId)
   await page.keyboard.press('Enter')
   assert.equal(requests.length, 3)
-  sendEvent(second.response, 'token', { text: 'Полный' })
-  await partial.getByText('Полный', { exact: true }).waitFor()
-  second.finish('Полный ответ')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const start = 'Ответ модели приходит постепенно, даже если сервер отправил сразу несколько слов.'
+  const complete = start + ' После окончания запроса Буби допечатывает оставшуюся часть.'
+  sendEvent(second.response, 'token', { text: start })
+  const liveTail = partial.locator('.typing-tail')
+  await liveTail.waitFor()
+  assert.equal(await stop.isVisible(), true)
   await thinking.waitFor({ state: 'hidden' })
-  await page.locator('.response').getByText('Полный ответ', { exact: true }).waitFor()
+  const remaining = (await liveTail.textContent()).length
+  assert.ok(remaining > 0 && remaining < start.length)
+  second.finish(complete)
+  const finalCard = page.locator('.response').filter({ hasText: complete }).last()
+  const finalTail = finalCard.locator('.typing-tail')
+  await finalTail.waitFor()
+  assert.ok(complete.length - (await finalTail.textContent()).length >= start.length - remaining)
+  await finalTail.waitFor({ state: 'detached', timeout: 2500 })
+  await finalCard.getByText(complete, { exact: true }).waitFor()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await partial.getByText('Часть ответа', { exact: true }).waitFor()
   assert.equal(await page.getByText('Опоздавший ответ', { exact: true }).count(), 0)
 

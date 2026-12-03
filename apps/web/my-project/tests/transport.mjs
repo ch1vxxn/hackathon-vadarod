@@ -631,8 +631,49 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     assert.equal(await navigation.getByRole('button', { name: 'Привет из Web' })
       .getAttribute('aria-current'), 'true')
 
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    const animated = 'Хорошо, могу найти прошлый платёж и проверить остаток на вашем счёте.'
+    nextReply = { kind: 'assistant_text', data: {}, text: animated }
+    await input.fill('Чем можешь помочь?')
+    await submit()
+    const tail = page.locator('.typing-tail')
+    await tail.waitFor()
+    assert.ok((await tail.textContent()).length < animated.length)
+    assert.equal(await tail.evaluate((node) => getComputedStyle(node).color), 'rgba(0, 0, 0, 0)')
+    assert.equal(await page.getByRole('button', { name: 'Остановить генерацию' }).count(), 0)
+    await tail.waitFor({ state: 'detached', timeout: 2500 })
+    await page.getByText(animated, { exact: true }).waitFor()
+    await page.reload()
+    await page.getByText(animated, { exact: true }).waitFor()
+    assert.equal(await tail.count(), 0, 'Opening history must not replay typing')
+
+    await sendReply(
+      'Хочу перевести себе деньги',
+      'clarification',
+      { missing: ['amount'] },
+      'Укажите сумму перевода на личный счёт в BYN.',
+    )
+    await page.locator('.question .typing-tail').waitFor()
+    await tail.waitFor({ state: 'detached', timeout: 2500 })
+
+    const npd = 'НПД — отдельный режим. Базовая ставка составляет 10%, в отдельных случаях применяется 20%.'
+    await sendReply(
+      'Какая ставка налога на профессиональный доход?',
+      'legal_answer',
+      fixture('legal_answer'),
+      npd,
+    )
+    const npdCard = page.locator('.response').last()
+    await npdCard.locator('.message-text .typing-tail').waitFor()
+    await npdCard.getByRole('heading', { name: 'Источники' }).waitFor()
+    await tail.waitFor({ state: 'detached', timeout: 2500 })
+
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await sendReply('Что ещё?', 'assistant_text', {}, 'Также могу объяснить результат прогноза.')
+    assert.equal(await tail.count(), 0, 'Reduced motion should show the complete answer')
+
     console.log(
-      'PASS · B2–B4, TL1 decision conflicts and recovery, trace explanations, legal citations and voice provenance',
+      'PASS · TL1 transport and recovery, history, legal citations, voice provenance and typing',
     )
   } finally {
     await browser?.close()

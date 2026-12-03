@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { money, type Message } from '../../api/types'
+import ReplyText from '../ReplyText.vue'
 
-defineProps<{ text: string; data: Message<'clarification'>['data']; canChoose?: boolean }>()
+defineProps<{ text: string; data: Message<'clarification'>['data']; canChoose?: boolean; visibleUntil?: number }>()
 defineEmits<{ choose: [text: string] }>()
 </script>
 <template>
-  <p class="question">{{ data.payrollOptions?.length ? text.split('\n')[0] : text }}</p>
+  <p class="question">
+    <ReplyText :text="data.payrollOptions?.length ? (text.split('\n')[0] ?? '') : text" :visible-until="visibleUntil" />
+  </p>
   <section
     v-if="data.accounts?.length || data.candidates?.length || data.items?.length || data.payrollOptions?.length"
     class="details"

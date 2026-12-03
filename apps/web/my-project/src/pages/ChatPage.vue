@@ -23,6 +23,9 @@ import {
 } from 'lucide-vue-next'
 import BubiOrb from '../components/BubiOrb.vue'
 import ResponseCard from '../components/ResponseCard.vue'
+import ReplyText from '../components/ReplyText.vue'
+import { useReplyTyping, type ReplyToType } from '../components/useReplyTyping'
+import type { Message } from '../api/types'
 import DraftCard from '../components/cards/DraftCard.vue'
 import VoiceMode from '../components/VoiceMode.vue'
 import { requestVoiceCapture, type PendingCapture } from '../components/voice/capture'
@@ -164,6 +167,37 @@ const suggestions = [
   { label: 'Правовая справка', icon: Scale, text: 'Когда подавать декларацию?' },
 ]
 const empty = computed(() => !chat.transcript.length && !chat.conversation?.activeDraft)
+function replyText(message: Message) {
+  if (message.kind === 'explanation' && message.data.steps.length)
+    return message.data.steps.join('\n')
+  if (message.kind === 'clarification' && message.data.payrollOptions?.length)
+    return message.text.split('\n')[0] ?? ''
+  return message.text
+}
+
+const typingTarget = computed<ReplyToType | undefined>(() => {
+  const explanation = chat.explanation?.reply
+  if (explanation) {
+    const id = explanation.messageId
+    return { id, key: 'explanation:' + id, text: replyText(explanation), streaming: false }
+  }
+  const last = chat.transcript.at(-1)
+  if (!last) return
+  const latest = chat.latestTextReply
+  if ('message' in last) {
+    if (last.id === latest?.messageId)
+      return { id: last.id, key: latest.turnId ?? last.id, text: replyText(last.message), streaming: false }
+  } else if (last.showAnswer && last.turn.answer) {
+    const streaming = last.turn.phase === 'streaming'
+    if (streaming || last.turn.id === latest?.turnId)
+      return { id: last.id, key: last.turn.id, text: last.turn.answer, streaming }
+  }
+})
+const visibleUntil = useReplyTyping(typingTarget)
+function visibleUntilFor(id: string | undefined) {
+  return id === typingTarget.value?.id ? visibleUntil.value : undefined
+}
+
 function rememberScroll() {
   const transcript = list.value
   if (!transcript || !chat.current) return
@@ -284,6 +318,7 @@ function removeAttachment() {
           <ResponseCard
             v-if="'message' in item"
             :m="item.message"
+            :visible-until="visibleUntilFor(item.id)"
             :sent-at="chat.sentTimes[item.id]"
             :active="
               item.id === chat.activeDraftMessage?.messageId ? chat.conversation?.activeDraft : null
@@ -291,6 +326,7 @@ function removeAttachment() {
             :busy="chat.busy"
             :can-choose="item.index === chat.messages.length - 1"
             :explanation="chat.explanation?.messageId === item.id ? chat.explanation.reply : null"
+            :explanation-visible-until="visibleUntilFor(chat.explanation?.reply.messageId)"
             @decision="chat.decide"
             @explain="chat.explain(item.message)"
             @retry="retry(item.index)"
@@ -302,7 +338,7 @@ function removeAttachment() {
             </article>
             <article v-if="item.showAnswer && item.turn.answer" class="response streamed-answer">
               <small class="byline"><i></i>BUBI</small>
-              <p>{{ item.turn.answer }}</p>
+              <p><ReplyText :text="item.turn.answer" :visible-until="visibleUntilFor(item.id)" /></p>
             </article>
           </template>
         </template>
@@ -312,7 +348,7 @@ function removeAttachment() {
         />
       </div>
       <div class="composer-wrap">
-        <div v-if="chat.thinking" class="assistant-presence" role="status">
+        <div v-if="chat.generationPhase === 'thinking'" class="assistant-presence" role="status">
           <span class="thinking-shimmer">Буби думает</span>
         </div>
         <div v-else-if="!empty && !chat.busy" class="assistant-presence">

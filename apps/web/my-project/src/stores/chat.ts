@@ -55,6 +55,8 @@ export const useChat = defineStore('chat', () => {
   const inputMode = ref<InputMode>(readComposer(current.value).mode)
   const messages = computed(() => conversation.value?.messages ?? [])
   const streamingTurn = ref<Turn>()
+  const latestTextReply = ref<{ messageId: string; turnId?: string }>()
+  const pendingTextTurnId = ref<string>()
   const savedTurns = ref(cached<Record<string, Turn[]>>('streamed-turns', {}))
   let streamController: AbortController | undefined
   let sending: Promise<void> | undefined
@@ -94,7 +96,7 @@ export const useChat = defineStore('chat', () => {
         id: 'turn:' + turn.id,
         turn,
         showPrompt: prompt < 0,
-        showAnswer: reply < 0,
+        showAnswer: reply < 0 && turn.id !== pendingTextTurnId.value,
       })
     }
     return items
@@ -138,6 +140,7 @@ export const useChat = defineStore('chat', () => {
     saveComposer()
   }
   function select(id: string, draft = readComposer(id)) {
+    latestTextReply.value = undefined
     current.value = id
     localStorage.setItem(scope + 'selected', JSON.stringify(id))
     setComposer(draft.text, draft.mode)
@@ -329,6 +332,9 @@ export const useChat = defineStore('chat', () => {
         }
         const turn = streamingTurn.value
         streamingTurn.value = undefined
+        latestTextReply.value = { messageId: reply.messageId, turnId: attempt.id }
+        // Suppress the temporary full-text copy while the message comes back from history.
+        pendingTextTurnId.value = turn?.answer ? undefined : turn?.id
         if (turn) {
           saveTurn(id, attempt.id, {
             ...turn,
@@ -339,10 +345,16 @@ export const useChat = defineStore('chat', () => {
         } else if (previousTurn) {
           saveTurn(id, attempt.id)
         }
-        rememberTime(reply)
-        await reload()
-        if (messages.value.some((message) => message.messageId === reply.messageId))
-          saveTurn(id, attempt.id)
+        let replyLoaded = false
+        try {
+          rememberTime(reply)
+          await reload()
+          replyLoaded = messages.value.some((message) => message.messageId === reply.messageId)
+          if (replyLoaded) saveTurn(id, attempt.id)
+        } finally {
+          pendingTextTurnId.value = undefined
+          if (!replyLoaded) latestTextReply.value = undefined
+        }
         const userMessage = messages.value.find(
           (message) =>
             message.role === 'user' &&
@@ -392,6 +404,7 @@ export const useChat = defineStore('chat', () => {
       localStorage.setItem(scope + key, JSON.stringify({ id, decision }))
       try {
         const reply = await api.decide(draft.draftId, id, draft.version, decision, proof)
+        latestTextReply.value = { messageId: reply.messageId }
         rememberTime(reply)
         if (reply.kind === 'payment_status' && reply.data.status === 'processing') {
           await reload()
@@ -486,6 +499,7 @@ export const useChat = defineStore('chat', () => {
         const reply = await (
           await client()
         ).decide(draftId, original.id, version, original.decision)
+        latestTextReply.value = { messageId: reply.messageId }
         rememberTime(reply)
         await reload()
         if (reply.kind === 'payment_status' && reply.data.status !== 'processing')
@@ -533,6 +547,7 @@ export const useChat = defineStore('chat', () => {
     activeDraftMessage,
     messages,
     transcript,
+    latestTextReply,
     generationPhase,
     thinking,
     canStop,
