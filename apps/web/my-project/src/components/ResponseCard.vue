@@ -3,7 +3,6 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { Check, Copy, Pencil, ThumbsDown, ThumbsUp } from 'lucide-vue-next'
 import type { Message, Draft, SmsProof } from '../api/types'
 import { scope } from '../api/client'
-import { useEntrance } from './useEntrance'
 import PaymentSms from './cards/PaymentSms.vue'
 import DraftCard from './cards/DraftCard.vue'
 import ForecastCard from './cards/ForecastCard.vue'
@@ -78,8 +77,6 @@ const messageTime = computed(() => {
   const date = new Date(props.sentAt ?? '')
   return Number.isNaN(date.getTime()) ? null : clock.format(date)
 })
-const root = ref<HTMLElement>()
-useEntrance(root)
 const active = computed(() =>
   props.m.kind === 'draft' &&
   props.active?.draftId === props.m.data.draftId &&
@@ -89,7 +86,7 @@ const active = computed(() =>
 )
 </script>
 <template>
-  <article ref="root" class="response" :class="{ mine: m.role === 'user' }">
+  <article class="response" :class="{ mine: m.role === 'user' }">
     <small v-if="m.role !== 'user'" class="byline"><i></i>BUBI</small>
     <ClarificationCard
       v-if="m.kind === 'clarification'"
@@ -107,7 +104,7 @@ const active = computed(() =>
       v-if="m.kind === 'forecast'"
       :data="m.data"
     />
-    <LegalCard v-if="m.kind === 'legal_answer'" :data="m.data" /><StatusCard
+    <LegalCard v-if="m.kind === 'legal_answer'" :data="m.data" :answer="m.text" /><StatusCard
       v-if="m.kind === 'payment_status'"
       :data="m.data"
     />

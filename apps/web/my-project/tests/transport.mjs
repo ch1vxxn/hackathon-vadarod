@@ -233,6 +233,15 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await navigation.getByText('ООО Бета', { exact: true }).waitFor()
     assert.equal(operationReads, 2)
     assert.equal(creates, 0)
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 800 })
+      const item = navigation.getByText('ООО Бета', { exact: true })
+      const box = await item.boundingBox()
+      assert.ok(box && box.x >= 0 && box.x + box.width <= width)
+      await operationHistory.click()
+      await operationHistory.click()
+      await item.waitFor()
+    }
     await operationHistory.click()
     authenticated = false
     await input.fill('Привет из Web')
@@ -537,6 +546,15 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     await page.getByText(/Для части выводов недостаточно/).waitFor()
     assert.equal(await page.getByText(unsupported, { exact: true }).count(), 0)
     assert.equal(await page.getByText(legal.claims[0].text, { exact: true }).count(), 2)
+    nextReply = { kind: 'legal_answer', data: legal, text: legal.claims[0].text }
+    await input.fill('Уточни норму')
+    await submit()
+    const legalResponse = page.locator('.response').last()
+    const claimText = legalResponse.getByText(legal.claims[0].text, { exact: true })
+    await claimText.waitFor()
+    assert.equal(await claimText.count(), 1)
+    await legalResponse.locator('summary').first().click()
+    await legalResponse.getByRole('link', { name: 'Открыть источник' }).waitFor()
     await sendReply('Почему ты так решил?', 'explanation', explanation.data, explanation.data.steps[0])
     await sendReply('Привет', 'assistant_text', {}, 'Здравствуйте!')
     const anotherDraft = { ...original, draftId: randomUUID() }
@@ -601,6 +619,18 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     )
     assert.equal(attempts.length, messageCount)
     assert.equal(decisions.length, decisionCount + 1)
+
+    const transcript = page.locator('.transcript')
+    await transcript.evaluate((node) => { node.scrollTop = 120 })
+    await page.waitForFunction(() => document.querySelector('.transcript').scrollTop === 120)
+    await navigation.getByRole('link', { name: 'Настройки' }).click()
+    await navigation.getByRole('button', { name: 'История диалогов' }).click()
+    await navigation.getByRole('button', { name: 'Привет из Web' }).click()
+    await transcript.waitFor()
+    assert.equal(await transcript.evaluate((node) => node.scrollTop), 120)
+    assert.equal(await navigation.getByRole('button', { name: 'Привет из Web' })
+      .getAttribute('aria-current'), 'true')
+
     console.log(
       'PASS · B2–B4, TL1 decision conflicts and recovery, trace explanations, legal citations and voice provenance',
     )

@@ -1,3 +1,8 @@
+<script lang="ts">
+// Keep the reader's place when the router remounts the chat.
+const transcriptPositions = new Map<string, number>()
+</script>
+
 <script setup lang="ts">
 import { computed, ref, shallowRef, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute, onBeforeRouteUpdate } from 'vue-router'
@@ -159,24 +164,32 @@ const suggestions = [
   { label: 'Правовая справка', icon: Scale, text: 'Когда подавать декларацию?' },
 ]
 const empty = computed(() => !chat.transcript.length && !chat.conversation?.activeDraft)
+function rememberScroll() {
+  const transcript = list.value
+  if (!transcript || !chat.current) return
+  const remaining = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight
+  if (remaining <= 32) transcriptPositions.delete(chat.current)
+  else transcriptPositions.set(chat.current, transcript.scrollTop)
+}
+function restoreScroll() {
+  const transcript = list.value
+  if (transcript) {
+    transcript.scrollTop = transcriptPositions.get(chat.current) ?? transcript.scrollHeight
+  }
+}
+watch([list, () => chat.current], restoreScroll, { flush: 'post' })
 watch(
-  () => [chat.current, chat.transcript.length, chat.generationPhase],
+  () => {
+    const last = chat.transcript.at(-1)
+    return [chat.transcript.length, last?.id, last && 'turn' in last ? last.turn.answer : '']
+  },
   async () => {
-    await nextTick()
-    list.value?.scrollTo({ top: list.value.scrollHeight })
-  },
-)
-watch(
-  () => chat.transcript.at(-1),
-  async (item) => {
     const transcript = list.value
-    if (!transcript || !item || !('turn' in item)) return
-    const remaining = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight
-    if (remaining > 80) return
+    const id = chat.current
+    if (!transcript || transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight > 80) return
     await nextTick()
-    transcript.scrollTo({ top: transcript.scrollHeight })
+    if (id === chat.current && transcript === list.value) transcript.scrollTop = transcript.scrollHeight
   },
-  { deep: true },
 )
 watch(
   () => chat.current,
@@ -252,7 +265,7 @@ function removeAttachment() {
           <div class="hero-copy">
             <div class="brand-kicker"><i></i>BUBI ASSISTANT</div>
             <h1>Чем помочь<br />вашему бизнесу<span>?</span></h1>
-            <p>Платежи, документы и финансы в одном чате.</p>
+            <p>Платежи и прогноз остатка по счёту.</p>
           </div>
           <BubiOrb
             :state="chat.busy ? 'thinking' : chat.error ? 'error' : greeting ? 'greeting' : 'idle'"
@@ -266,7 +279,7 @@ function removeAttachment() {
           </button>
         </div>
       </div>
-      <div v-else ref="list" class="transcript">
+      <div v-else ref="list" class="transcript" @scroll.passive="rememberScroll">
         <template v-for="item in chat.transcript" :key="item.id">
           <ResponseCard
             v-if="'message' in item"

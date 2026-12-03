@@ -466,7 +466,7 @@ async def _forecast(
     else:
         text = f"По известным расходам {period} останется {data.remaining:.2f} {data.currency} до неизвестных комиссий."
     if data.unknownExpenses:
-        text += " Уточните расходы, отмеченные в прогнозе."
+        text = "Предварительный прогноз. " + text + " " + " ".join(data.unknownExpenses)
     return _reply(trace_id, "forecast", text, **data.model_dump(mode="json"))
 
 

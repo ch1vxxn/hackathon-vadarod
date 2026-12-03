@@ -10,9 +10,10 @@ function sourceLabel(source: string) {
 </script>
 <template>
   <section class="details">
-    <span class="tag">Прогноз до {{ data.until }}</span>
+    <span class="tag">{{ data.unknownExpenses?.length ? 'Предварительный прогноз' : 'Прогноз' }} до {{ data.until }}</span>
     <h3>{{ money(data.remaining, data.currency) }}</h3>
-    <p>{{ data.remaining.startsWith('-') ? 'Дефицит на конец периода' : 'Ожидаемый остаток' }}</p>
+    <p v-if="data.unknownExpenses?.length">Остаток по учтённым операциям</p>
+    <p v-else>{{ data.remaining.startsWith('-') ? 'Дефицит на конец периода' : 'Ожидаемый остаток' }}</p>
     <p v-if="data.firstDeficit">
       Первый дефицит {{ data.firstDeficit.date }} ·
       {{ money(data.firstDeficit.amount, data.currency) }}

@@ -95,7 +95,12 @@ export const adapter: Adapter = {
         500,
         'Демо-сервис временно недоступен. Измените запрос или повторите позже.',
       )
-    if (/-\d/.test(text)) {
+    if (/справк/i.test(text) && /получ|выда|закаж|офор|официальн/i.test(text)) {
+      answer = sample('error')
+      answer.data = { code: 'UNSUPPORTED_OPERATION' }
+      answer.text = 'Буби пока не выдаёт официальные справки.'
+      answer.actions = []
+    } else if (/-\d/.test(text)) {
       answer = sample('clarification')
       answer.text = 'Введите положительную сумму.'
     } else if (/прогноз|остаток|хватит|аналитик/i.test(text)) answer = sample('forecast')

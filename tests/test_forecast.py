@@ -160,6 +160,29 @@ async def test_missing_expense_correction_and_paid_document_exclusion(
     assert filled.data["unknownExpenses"] == []
 
 
+async def test_rent_and_payments_remain_visible_after_account_and_date(
+    client: httpx.AsyncClient,
+    headers: Callable[..., dict[str, str]],
+) -> None:
+    auth = headers()
+    chat = await chat_path(client, auth)
+    await send(client, chat, auth, "Хватит ли денег на оплату и аренду?")
+    await send(client, chat, auth, FIRST_ACCOUNT)
+    preview = await send(client, chat, auth, "28.03.2027")
+    assert preview.kind == "forecast", preview.text
+    assert preview.text.startswith("Предварительный прогноз")
+    assert len(preview.data["unknownExpenses"]) == 2
+    assert preview.data["commission"] is None
+    assert "Аренда" in preview.text and "Платёж" in preview.text
+    completed = await send(
+        client, chat, auth,
+        "Платёж 100 BYN завтра, дополнительный платёж 50 BYN завтра, аренда 900 BYN 28.03.2027",
+    )
+    assert completed.kind == "forecast", completed.text
+    assert completed.data["remaining"] == "23900.00"
+    assert completed.data["unknownExpenses"] == []
+
+
 async def test_estimate_and_out_of_period_expenses(
     client: httpx.AsyncClient,
     headers: Callable[..., dict[str, str]],

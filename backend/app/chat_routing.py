@@ -42,7 +42,13 @@ _COMMAND_SIGNAL = re.compile(
     r"|поправ|измени|поменя|исправ|перечисл|хочу|нужно|нужен|последн|спрогноз|прогноз|хватит)\w*"
 )
 _OUT_OF_SCOPE = (
-    "Я помогаю с платежами, прогнозом остатка и справкой для предпринимателя."
+    "Я помогаю с платежами, прогнозом остатка и вопросами о законодательстве для ИП."
+)
+_CERTIFICATE = re.compile(
+    r"\bсправк\w*\b(?=[^.!?]*\b(?:получ\w*|официальн\w*|"
+    r"об отсутствии|из налоговой|для предпринимател\w*)\b)"
+    r"|\b(?:получ|закаж|заказ|выда|оформ|сформир|скача|запрос)\w*"
+    r"[^.!?]{0,70}\bсправк\w*\b"
 )
 _OFF_TOPIC = re.compile(
     r"^(?:пожалуйста[,\s]*)?(?:(?:расскажи|напиши|придумай)\w*\s+(?:мне\s+)?"
@@ -277,6 +283,12 @@ async def route_chat(
     social = _social(command)
     if social:
         return _message(trace, "assistant_text", social)
+    if _CERTIFICATE.search(command):
+        return _message(
+            trace,
+            "error",
+            "Буби пока не выдаёт официальные справки. В разделе «Документы» доступны платёжные документы.",
+        )
     legal = await legal_reply(session, conversation, bank, model, text, trace)
     if legal is not None:
         return legal

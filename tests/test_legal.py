@@ -38,13 +38,88 @@ async def test_ip_legal_sources_and_contextual_followup(
     await send(client, chat, auth, "Хочу оплатить счёт")
     response = (await send(client, chat, auth, "могу ли я не платить налоги ?")).json()
     assert response["kind"] == "legal_answer"
+    assert response["data"]["status"] == "needs_context"
+    assert "режим" in response["text"]
+    assert not response["data"]["citations"]
+    for message, missing in (
+        ("Подоходный налог", "деятельности"),
+        ("Вид деятельности: розничная торговля", "период"),
+        ("За 2 квартал 2026", "основания"),
+    ):
+        response = (await send(client, chat, auth, message)).json()
+        assert response["data"]["status"] == "needs_context"
+        assert missing in response["text"]
+    response = (await send(client, chat, auth, "Льгот нет")).json()
     assert response["data"]["status"] == "supported"
+    assert "500 000" in response["text"]
+    assert "вычет" in response["text"]
     citations = response["data"]["citations"]
-    assert citations[0]["locator"] == "ст. 22 подп. 1.2 п. 1, стр. 23"
-    assert citations[0]["url"].startswith("https://pravo.by/")
+    assert any(item["locator"] == "ст. 209–211 НК" for item in citations)
+    assert all(item["url"].startswith("https://nalog.gov.by/") for item in citations)
     followup = (await send(client, chat, auth, "согласно какому положению ?")).json()
     assert followup["kind"] == "legal_answer"
     assert followup["data"]["citations"] == citations
+    assert (await client.get(chat, headers=auth)).json()["activeDraft"] is None
+
+
+async def test_single_tax_flow_requires_location_and_quarter(
+    client: httpx.AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
+    await load()
+    auth = headers()
+    chat = await open_chat(client, auth)
+    for message, missing in (
+        ("Могу ли я не платить налоги? Единый налог", "деятельности"),
+        ("Вид деятельности: розничная торговля", "населённый пункт"),
+        ("Город Минск", "период"),
+        ("За 2026 год", "квартал"),
+        ("3 квартал 2026", "основания"),
+    ):
+        response = (await send(client, chat, auth, message)).json()
+        assert response["data"]["status"] == "needs_context"
+        assert missing in response["text"]
+    response = (await send(client, chat, auth, "Льгот нет")).json()
+    assert response["data"]["status"] == "supported"
+    assert "6%" in response["text"]
+    assert "40-кратной" in response["text"]
+    assert "500 000" not in response["text"]
+    assert set(response["actions"]) <= {"explain"}
+
+
+@pytest.mark.parametrize(
+    ("question", "has_pending_question"),
+    [
+        ("Какая ставка налога на профессиональный доход?", False),
+        ("Какая ставка НПД?", False),
+        ("НПД", True),
+    ],
+)
+async def test_professional_income_tax_routes_to_its_own_sources(
+    client: httpx.AsyncClient,
+    headers: Callable[..., dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    question: str,
+    has_pending_question: bool,
+) -> None:
+    monkeypatch.setattr(
+        legal_workflow, "now_minsk", lambda: datetime(2026, 12, 3, 12, tzinfo=MINSK)
+    )
+    auth = headers()
+    chat = await open_chat(client, auth)
+    if has_pending_question:
+        pending = (await send(client, chat, auth, "Могу ли я не платить налоги?")).json()
+        assert pending["data"]["status"] == "needs_context"
+    reply = (await send(client, chat, auth, question)).json()
+    assert reply["kind"] == "legal_answer"
+    assert reply["data"]["status"] == "supported"
+    assert "10%" in reply["text"] and "20%" in reply["text"]
+    assert "45 BYN" in reply["text"]
+    assert "подоходный или единый" not in reply["text"]
+    assert "предпринимательской деятельности ИП" in reply["text"]
+    assert {source["url"] for source in reply["data"]["citations"]} == {
+        "https://nalog.gov.by/professional_income_tax/",
+        "https://nalog.gov.by/news/35278/",
+    }
     assert (await client.get(chat, headers=auth)).json()["activeDraft"] is None
 
 

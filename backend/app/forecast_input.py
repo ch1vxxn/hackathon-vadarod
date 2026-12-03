@@ -59,7 +59,8 @@ _HORIZON = re.compile(
 )
 _EXPENSE = re.compile(
     r"\b(?:(?P<rent>аренд\w*)|(?P<tax>налог\w*)|(?P<payroll>зарплат\w*)"
-    r"|(?P<income>поступлен\w*|выручк\w*)|(?P<other>расход\w*|обязательств\w*)"
+    r"|(?P<income>поступлен\w*|выручк\w*)"
+    r"|(?P<other>расход\w*|обязательств\w*|дополнительн\w+\s+плат[её]ж\w*)"
     r"|(?P<payment>плат[её]ж\w*|оплат(?:а|у|ы|е|ой)|черновик\w*))\b"
 )
 _SETTLED = re.compile(

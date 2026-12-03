@@ -13,6 +13,13 @@ const chat = useChat()
 const router = useRouter()
 const title = computed(() => (props.operations ? 'История операций' : 'История диалогов'))
 const records = ref<Operation[]>([])
+const loaded = ref(false)
+const opening = ref<string>()
+const historyList = ref<HTMLElement>()
+let scrollTop = 0
+watch(historyList, (element) => {
+  if (element) element.scrollTop = scrollTop
+}, { flush: 'post' })
 const loading = ref(false)
 const failed = ref(false)
 const executionTime = new Intl.DateTimeFormat('ru-RU', {
@@ -28,7 +35,10 @@ async function loadOperations() {
   failed.value = false
   try {
     const recent = await (await client()).recentOperations()
-    if (id === requestId) records.value = recent
+    if (id === requestId) {
+      records.value = recent
+      loaded.value = true
+    }
   } catch {
     if (id === requestId) failed.value = true
   } finally {
@@ -43,8 +53,14 @@ if (props.operations) {
 }
 
 async function open(id: string) {
-  await router.push('/')
-  await chat.open(id)
+  if (opening.value) return
+  opening.value = id
+  try {
+    if (id !== chat.current || !chat.conversation) await chat.open(id)
+    await router.push('/')
+  } finally {
+    opening.value = undefined
+  }
 }
 </script>
 
@@ -60,15 +76,16 @@ async function open(id: string) {
       <ChevronRight class="history-chevron" aria-hidden="true" />
     </CollapsibleTrigger>
     <CollapsibleContent class="history-content">
-      <div class="history-list">
+      <div
+        ref="historyList"
+        class="history-list"
+        :aria-busy="(operations ? loading : !!opening) || undefined"
+        @scroll.passive="scrollTop = ($event.currentTarget as HTMLElement).scrollTop"
+      >
         <template v-if="operations">
-          <p v-if="loading && !records.length" role="status">Загружаем операции…</p>
-          <template v-else-if="failed">
-            <p role="alert">Не удалось загрузить историю операций.</p>
-            <button type="button" @click="loadOperations">Повторить</button>
-          </template>
-          <p v-else-if="!records.length">За последние 48 часов исполненных операций нет.</p>
-          <ul v-else>
+          <p v-if="loading && !loaded" role="status">Загружаем операции…</p>
+          <p v-else-if="loaded && !records.length">За последние 48 часов исполненных операций нет.</p>
+          <ul v-if="records.length">
             <li v-for="operation in records" :key="`${operation.documentId}:${operation.executedAt}`">
               <strong>{{ operation.recipientName || operation.purpose || 'Банковская операция' }}</strong>
               <small>
@@ -78,6 +95,12 @@ async function open(id: string) {
               <small>Документ № {{ operation.documentId }}</small>
             </li>
           </ul>
+          <div v-if="failed">
+            <p role="alert">{{
+              loaded ? 'Не удалось обновить историю операций.' : 'Не удалось загрузить историю операций.'
+            }}</p>
+            <button type="button" @click="loadOperations">Повторить</button>
+          </div>
         </template>
         <template v-else>
           <p v-if="!chat.history.length">Пока нет диалогов.</p>
@@ -85,12 +108,13 @@ async function open(id: string) {
             <li v-for="h in chat.history" :key="h.id">
               <button
                 type="button"
-                :disabled="!chat.canSwitch"
+                :disabled="!chat.canSwitch || !!opening"
                 :aria-current="h.id === chat.current ? 'true' : undefined"
                 @click="open(h.id)"
               >
                 <MessageCircle :size="15" aria-hidden="true" />
                 <span>{{ h.title }}</span>
+                <span v-if="opening === h.id" class="sr-only" role="status">Открываем диалог…</span>
               </button>
             </li>
           </ul>

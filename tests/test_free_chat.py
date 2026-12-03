@@ -131,6 +131,21 @@ async def test_greeting_keeps_bank_followup_and_explicitly_declines_unsupported_
     assert greeted in history["messages"]
 
 
+async def test_official_certificates_are_explicitly_unsupported(
+    client: httpx.AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
+    auth = headers()
+    chat = await create(client, auth)
+    for question in (
+        "Какие справки для предпринимателей ты можешь помочь получить?",
+        "Закажи справку об отсутствии задолженности",
+    ):
+        response = (await send(client, chat, auth, question)).json()
+        assert response["data"]["code"] == "UNSUPPORTED_OPERATION"
+        assert "официальные справки" in response["text"].lower()
+        assert set(response["actions"]) <= {"explain"}
+
+
 async def test_model_handles_ordinary_text_without_bank_data_or_tools(
     client: httpx.AsyncClient,
     headers: Callable[..., dict[str, str]],
@@ -189,7 +204,7 @@ async def test_model_handles_ordinary_text_without_bank_data_or_tools(
                 await send(client, url, auth, "Расскажи анекдот про кота")
             ).json()
             assert off_topic["text"] == (
-                "Я помогаю с платежами, прогнозом остатка и справкой для предпринимателя."
+                "Я помогаю с платежами, прогнозом остатка и вопросами о законодательстве для ИП."
             )
             unsupported = (
                 await send(client, url, auth, "Закажи чековую книжку")
