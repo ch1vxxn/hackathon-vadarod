@@ -51,6 +51,10 @@ defineEmits<{ choose: [text: string] }>()
 </template>
 
 <style scoped>
+.question {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
 .choices {
   display: grid;
   gap: 8px;

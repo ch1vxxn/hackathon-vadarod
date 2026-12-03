@@ -62,6 +62,8 @@ class PaymentInput(BaseModel):
 
 
 class PaymentContext(BaseModel):
+    from_directory: bool = False
+    amount_needs_currency: bool = False
     intent: Literal["search", "draft"]
     amount: Decimal | None = None
     currency: CurrencyCode = "BYN"
@@ -78,6 +80,16 @@ class PaymentContext(BaseModel):
     purpose: str | None = None
     editing_draft: UUID | None = None
     missing: list[str] = Field(default_factory=list)
+
+
+def is_payment_history_question(text: str) -> bool:
+    return bool(
+        re.match(r"^(?:а\s+)?(?:когда|сколько)\b", text)
+        and re.search(
+            r"\b(?:платил[аи]?|оплатил[аи]?|заплатил[аи]?|перев[её]л|перевела|перевели|перечислил[аи]?)\b",
+            text,
+        )
+    )
 
 
 def _intent(text: str) -> Intent | None:
@@ -169,7 +181,9 @@ def _period(text: str, today: date) -> tuple[date | None, date | None]:
     return None, None
 
 
-def parse_payment(text: str, *, missing: list[str] | None = None) -> PaymentInput:
+def parse_payment(
+    text: str, *, missing: list[str] | None = None, from_directory: bool = False
+) -> PaymentInput:
     requested = missing or []
     purpose = re.search(r"\bназначение\s*(?:[:=]|\bна\b)\s*(.+)", text, re.IGNORECASE)
     purpose_text = purpose[1].strip(' «»"') if purpose else None
@@ -216,6 +230,19 @@ def parse_payment(text: str, *, missing: list[str] | None = None) -> PaymentInpu
     if chain:
         amount_text = amount_text[chain.start("draft") :]
     result.amount = parse_amount(amount_text, allow_leading=chain is not None)
+    if (
+        from_directory
+        and any(field in requested for field in ("recipient", "amount", "currency"))
+        and result.amount is None
+        and result.intent is None
+        and not result.currency
+    ):
+        short_reply = re.fullmatch(
+            rf'[а-яёa-z«"][а-яёa-z«»"\s-]*\s+{AMOUNT_TOKEN}[!?]?',
+            amount_text.strip(),
+        )
+        if short_reply:
+            result.amount = parse_amount(short_reply["amount"])
     if result.amount is not None and re.search(r"\b(?:больше|меньше)\b", draft_text):
         result.amount_delta = (
             -result.amount if "меньше" in draft_text else result.amount

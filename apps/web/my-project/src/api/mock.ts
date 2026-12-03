@@ -1,7 +1,9 @@
 import fixtures from './fixtures.json'
-import { ApiError, uid, type Adapter, type Conversation, type Kind, type Message, type SmsChallenge } from './types'
+import { scope } from './client'
+import { ApiError, uid, type Adapter, type Conversation, type Kind, type Message, type Operation, type SmsChallenge } from './types'
 interface Demo extends Conversation {
   replies: Record<string, Message>
+  executionTimes?: Record<string, string>
 }
 const key = 'bubi:fixture-db:'
 const read = (id: string): Demo => {
@@ -21,8 +23,36 @@ function findConversation(test: (c: Demo) => boolean) {
   }
   throw new ApiError(404, 'Данные не найдены.')
 }
+function recordedOperations(): Operation[] {
+  const sentTimes: Record<string, string> = JSON.parse(localStorage.getItem(scope + 'sentTimes') ?? '{}')
+  const operations: Operation[] = []
+  for (const storageKey of Object.keys(localStorage).filter((value) => value.startsWith(key))) {
+    const conversation = read(storageKey.slice(key.length))
+    for (const message of conversation.messages) {
+      if (message.kind !== 'payment_status' || message.data.status !== 'accepted') continue
+      const { documentId, draftId } = message.data
+      const executedAt = conversation.executionTimes?.[message.messageId] ?? sentTimes[message.messageId]
+      const draft = conversation.messages.findLast((item) => item.kind === 'draft' && item.data.draftId === draftId)
+      if (!documentId || !executedAt || draft?.kind !== 'draft') continue
+      const { amount, currency, recipientName, purpose } = draft.data
+      operations.push({ documentId, executedAt, amount, currency, recipientName, purpose })
+    }
+  }
+  return operations
+}
 const demoCodes = new Map<string, SmsChallenge & { version: number }>()
 export const adapter: Adapter = {
+  async recentOperations() {
+    const now = Date.now()
+    const cutoff = now - 48 * 60 * 60 * 1000
+    return recordedOperations()
+      .filter(({ executedAt }) => {
+        const time = Date.parse(executedAt)
+        return cutoff <= time && time <= now
+      })
+      .sort((a, b) => Date.parse(b.executedAt) - Date.parse(a.executedAt) || b.documentId - a.documentId)
+      .slice(0, 20)
+  },
   async requestSms(id, version) {
     findConversation((c) => c.activeDraft?.draftId === id && c.activeDraft.version === version)
     const previous = demoCodes.get(id)
@@ -125,6 +155,13 @@ export const adapter: Adapter = {
       answer.data.status = 'cancelled'
       delete answer.data.documentId
       answer.text = 'Вы отменили черновик.'
+    } else {
+      answer.data.documentId = recordedOperations().reduce(
+        (next, operation) => Math.max(next, operation.documentId + 1),
+        answer.data.documentId ?? 20096001,
+      )
+      c.executionTimes ??= {}
+      c.executionTimes[answer.messageId] = new Date().toISOString()
     }
     c.messages.push(answer)
     c.activeDraft = null

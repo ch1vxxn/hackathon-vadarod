@@ -73,6 +73,15 @@ class BalanceView(BaseModel):
         return format(value, ".2f")
 
 
+class OperationView(BaseModel):
+    documentId: int
+    executedAt: datetime
+    amount: Decimal
+    currency: str | None
+    recipientName: str | None
+    purpose: str | None
+
+
 class DocumentStatus(BaseModel):
     id: int
     name: str

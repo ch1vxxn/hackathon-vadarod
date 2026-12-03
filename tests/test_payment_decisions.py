@@ -6,9 +6,6 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from sqlalchemy import func, select
-from test_payment_drafts import FIRST_ACCOUNT, open_chat, send
-
 from app.core import get_settings
 from app.local_chat import LocalChat
 from app.main import app
@@ -20,6 +17,8 @@ from app.models import (
     TraceEvent,
 )
 from app.payment_sms import challenge_code
+from sqlalchemy import func, select
+from test_payment_drafts import FIRST_ACCOUNT, open_chat, send
 
 
 async def draft(client: httpx.AsyncClient, auth: dict[str, str]) -> tuple[str, str]:
@@ -475,3 +474,88 @@ async def test_sms_resend_and_expiration(
             await session.scalar(select(func.count()).select_from(BankWriteReceipt))
             == 0
         )
+
+
+async def test_new_invoice_payment_uses_directory_without_previous_document(
+    client: httpx.AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
+    auth = headers()
+    chat = await open_chat(client, auth)
+    initial = (await send(client, chat, auth, "Хочу оплатить счёт")).json()
+    assert initial["data"]["missing"] == ["recipient", "amount"]
+    followup = (await send(client, chat, auth, "ооо альфа 67 бунов")).json()
+    assert followup["data"]["missing"] == ["purpose"]
+    await send(client, chat, auth, "Назначение: Оплата по новому счёту")
+    ready = (await send(client, chat, auth, "С первого счёта")).json()
+    assert ready["kind"] == "draft", ready
+    card = ready["data"]
+    assert card["amount"] == "67.00"
+    assert card["recipientName"] == "ООО Альфа"
+    assert card["sourceDocumentId"] is None
+    draft_id = card["draftId"]
+    confirmed = await client.post(
+        decision_url(draft_id),
+        headers=auth,
+        json={
+            "actionId": str(uuid4()),
+            "decision": "confirm",
+            "version": card["version"],
+            "channel": "WEB",
+            **await sms_proof(client, auth, draft_id),
+        },
+    )
+    assert confirmed.json()["data"]["status"] == "executed", confirmed.json()
+    operations = await client.get("/bubi/v1/operations", headers=auth)
+    assert operations.status_code == 200
+    executed = operations.json()[0]
+    assert executed["documentId"] == confirmed.json()["data"]["documentId"]
+    assert executed["amount"] == card["amount"]
+
+
+async def test_new_invoice_clarifies_currency_and_unknown_recipient(
+    client: httpx.AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
+    auth = headers()
+    chat = await open_chat(client, auth)
+    await send(client, chat, auth, "Хочу оплатить счёт")
+    unknown = (await send(client, chat, auth, "Сочный вареник 20 бун")).json()
+    assert unknown["data"]["missing"] == ["recipient"]
+    assert "справочнике" in unknown["text"]
+    assert "период" not in unknown["text"]
+    unknown_unp = (await send(client, chat, auth, "УНП: 193834346")).json()
+    assert unknown_unp["data"]["missing"] == ["recipient"]
+    assert "период" not in unknown_unp["text"]
+
+    amount = (await send(client, chat, auth, "альфа 1000")).json()
+    assert amount["data"]["missing"] == ["currency"]
+    assert "1000 BYN" in amount["text"]
+    purpose = (await send(client, chat, auth, "BYN")).json()
+    assert purpose["data"]["missing"] == ["purpose"]
+    await send(client, chat, auth, "Назначение: Оплата по новому счёту")
+    ready = (await send(client, chat, auth, "С первого счёта")).json()
+    assert ready["kind"] == "draft"
+    assert ready["data"]["recipientName"] == "ООО Альфа"
+    assert ready["data"]["amount"] == "1000.00"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "когда я последний раз платил по ооо альфа и сколько",
+        "Сколько я заплатила Альфе в последний раз?",
+    ],
+)
+async def test_last_payment_question_switches_from_new_invoice_to_history(
+    client: httpx.AsyncClient, headers: Callable[..., dict[str, str]], question: str
+) -> None:
+    auth = headers()
+    chat = await open_chat(client, auth)
+    initial = (await send(client, chat, auth, "Хочу оплатить счёт")).json()
+    assert initial["data"]["missing"] == ["recipient", "amount"]
+    found = (await send(client, chat, auth, question)).json()
+    assert found["kind"] == "search_result", found
+    assert len(found["data"]["items"]) == 1
+    item = found["data"]["items"][0]
+    assert item["documentId"] == 20095193
+    assert item["amount"] == "840.50"
+    assert item["date"] == "2026-11-12"

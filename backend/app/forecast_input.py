@@ -67,7 +67,7 @@ _SETTLED = re.compile(
 )
 _FORECAST = re.compile(
     r"\b(?:с?прогноз\w*|хватит|достаточно ли|(?:сколько|что)\s+(?:денег\s+)?остан\w*"
-    r"|остаток\s+(?:после|до))\b"
+    r"|остаток\s+(?:после|до)|(?:уйду|уйд[её]м|уйд[её]т)\s+в\s+минус)\b"
 )
 
 
@@ -89,6 +89,7 @@ class ForecastContext(BaseModel):
     entries: dict[ForecastKind, ForecastEntry] = Field(default_factory=dict)
     unresolved: list[ForecastKind] = Field(default_factory=list)
     waiting: bool = False
+    payer_preview: bool = False
 
 
 @dataclass
@@ -197,6 +198,17 @@ def parse_forecast(text: str, today: date, context: ForecastContext) -> Forecast
             kind = cast(ForecastKind, label.lastgroup)
             end = labels[index + 1].start() if index + 1 < len(labels) else len(command)
             entry = _entry(command[label.end() : end], today)
+            start = labels[index - 1].end() if index else 0
+            prefix = re.split(r"[;!?]|,(?!\d)", command[start : label.start()])[-1]
+            if re.search(r"\bза\s+$", prefix):
+                preceding = _entry(prefix, today)
+                if preceding.amount is not None:
+                    entry = merge_entry(
+                        preceding,
+                        entry.model_copy(update={"amount": None, "currency": None}),
+                    )
+                    if horizon is None and entry.due is not None:
+                        result.until = max(result.until or entry.due, entry.due)
             previous = result.entries.get(kind)
             if previous and (
                 (previous.due and entry.due and previous.due != entry.due)

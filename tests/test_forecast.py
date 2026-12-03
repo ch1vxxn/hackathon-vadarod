@@ -107,6 +107,35 @@ async def test_first_deficit_and_income_variant(
     assert income["firstDeficit"] == reply.data["firstDeficit"]
 
 
+async def test_calculates_rent_before_choosing_account_for_draft(
+    client: httpx.AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
+    auth = headers()
+    chat = await chat_path(client, auth)
+    await send(client, chat, auth, "Хочу оплатить счёт")
+    await send(client, chat, auth, "Бета 1000 бун")
+    pending = await send(client, chat, auth, "Назначение: оплата по счёту")
+    assert pending.data["missing"] == ["payerAccount"]
+
+    preview = await send(
+        client,
+        chat,
+        auth,
+        "мне завтра платить еще 900 бун за аренду, хватит ли мне денег на счету или я уйду в минус ?",
+    )
+    assert preview.kind == "clarification", preview.text
+    assert FIRST_ACCOUNT in preview.data["accounts"]
+    assert f"{FIRST_ACCOUNT} — остаток 23050.00 BYN" in preview.text
+    assert "аренда 900.00 BYN" in preview.text
+    assert "платёж 1000.00 BYN" in preview.text
+    assert (await client.get(chat, headers=auth)).json()["activeDraft"] is None
+
+    draft = await send(client, chat, auth, FIRST_ACCOUNT)
+    assert draft.kind == "draft", draft.text
+    assert draft.data["amount"] == "1000.00"
+    assert draft.data["payerAccount"] == FIRST_ACCOUNT
+
+
 async def test_missing_expense_correction_and_paid_document_exclusion(
     client: httpx.AsyncClient,
     headers: Callable[..., dict[str, str]],

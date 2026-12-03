@@ -11,6 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 SourceRole = Literal[
     "filing", "payment", "rollover", "calendar", "guidance", "document"
 ]
+IpTopic = Literal[
+    "tax_obligation",
+    "tax_regime",
+    "registration",
+    "closure",
+    "allowed_activity",
+    "social_contributions",
+    "employment",
+    "cash_register",
+    "accounting",
+]
 CORPUS_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "legal.json"
 OFFICIAL_HOSTS = {
     "etalonline.by",
@@ -45,6 +56,7 @@ class Fragment(BaseModel):
     excerpt: str = Field(min_length=1, max_length=1500)
     searchText: str = Field(min_length=1)
     page: int | None = Field(default=None, ge=1)
+    ipTopic: IpTopic | None = None
     nominalDay: int | None = Field(default=None, ge=1, le=28)
     workingDays: dict[date, bool] | None = None
     versionHash: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -56,8 +68,16 @@ class Fragment(BaseModel):
             raise ValueError("Источник должен вести на официальный домен по HTTPS.")
         if self.validFrom > self.validTo:
             raise ValueError("Интервал действия источника некорректен.")
+        if self.ipTopic is not None and (
+            self.role != "document"
+            or self.type != "normative"
+            or self.url.host != "pravo.by"
+        ):
+            raise ValueError("Нормы для ИП принимаются только с pravo.by.")
         if self.role == "document":
-            if self.page is None or not (self.article or self.point):
+            if not (self.article or self.point) or (
+                self.page is None and self.ipTopic is None
+            ):
                 raise ValueError("Для выдержки укажите страницу и статью или пункт.")
         elif self.page is not None or self.type == "charter" or len(self.excerpt) > 450:
             raise ValueError("Неверные метаданные фрагмента налогового корпуса.")
@@ -75,6 +95,8 @@ class Fragment(BaseModel):
         elif self.workingDays is not None:
             raise ValueError("Рабочие дни допустимы только для календаря.")
         excluded = {"versionHash", "page"} if self.page is None else {"versionHash"}
+        if self.ipTopic is None:
+            excluded.add("ipTopic")
         if _digest(self.model_dump(mode="json", exclude=excluded)) != self.versionHash:
             raise ValueError(f"Хеш фрагмента {self.sourceId} не совпадает.")
         return self
@@ -263,3 +285,18 @@ async def latest_document_date(
         {"version": version, "act": act, "today": today},
     )
     return value if isinstance(value, date) else None
+
+
+async def retrieve_ip_rules(
+    session: AsyncSession, version: str, topic: IpTopic, applicable: date
+) -> list[Fragment]:
+    rows = await session.scalars(
+        text(
+            "SELECT payload FROM legal_fragments "
+            "WHERE version = :version AND payload->>'ipTopic' = :topic "
+            "AND :applicable BETWEEN valid_from AND valid_to "
+            "ORDER BY source_id LIMIT 5"
+        ),
+        {"version": version, "topic": topic, "applicable": applicable},
+    )
+    return [Fragment.model_validate(row) for row in rows]

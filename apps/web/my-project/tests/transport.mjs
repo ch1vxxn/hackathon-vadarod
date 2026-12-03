@@ -46,6 +46,7 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
       actions: [],
     }
     let browserTimeout = false
+    let operationReads = 0
     await page.addInitScript(() => {
       const timeout = AbortSignal.timeout.bind(AbortSignal)
       AbortSignal.timeout = (ms) => timeout(window.testShortTimeout ? 50 : ms)
@@ -69,6 +70,15 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
         )
       assert.equal(req.headers().authorization, undefined)
       if (!authenticated) return fail(401, 'UNAUTHORIZED')
+      if (path === '/bubi/v1/operations') {
+        assert.equal(req.method(), 'GET')
+        operationReads++
+        if (operationReads === 1) return fail(503, 'UNAVAILABLE')
+        return json([{
+          documentId: 20096004, executedAt: new Date().toISOString(),
+          amount: '67.00', currency: 'BYN', recipientName: 'ООО Бета', purpose: 'Оплата по счёту',
+        }])
+      }
       if (path.endsWith('/conversations')) {
         assert.deepEqual(req.postDataJSON(), {})
         creates++
@@ -178,7 +188,7 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
         role: 'assistant',
         kind: 'clarification',
         text: 'Уточните, какую операцию вы хотите выполнить.',
-        data: { missing: ['intent'] },
+        data: { missing: ['intent'], sourceDocumentId: null },
         actions: [],
         ...nextReply,
       }
@@ -214,6 +224,17 @@ const fixture = (kind) => fixtures.find((message) => message.kind === kind).data
     const input = page.getByRole('textbox', { name: 'Сообщение Буби' })
     const submit = () => page.getByRole('button', { name: 'Отправить', exact: true }).click()
     const alert = page.getByRole('alert')
+    authenticated = true
+    const operationHistory = page.getByRole('button', { name: 'История операций' })
+    await operationHistory.click()
+    const navigation = page.getByRole('navigation')
+    await navigation.getByText('Не удалось загрузить историю операций.').waitFor()
+    await navigation.getByRole('button', { name: 'Повторить', exact: true }).click()
+    await navigation.getByText('ООО Бета', { exact: true }).waitFor()
+    assert.equal(operationReads, 2)
+    assert.equal(creates, 0)
+    await operationHistory.click()
+    authenticated = false
     await input.fill('Привет из Web')
     await submit()
     await alert.getByText(/Демо-сессия недоступна/).waitFor()

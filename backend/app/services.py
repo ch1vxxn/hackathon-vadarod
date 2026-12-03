@@ -1,11 +1,17 @@
 import re
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ApiError
 from app.models import Account, Client
-from app.repositories import accounts_for, counterparties_for, documents_for
+from app.repositories import (
+    accounts_for,
+    counterparties_for,
+    documents_for,
+    recent_operations_for,
+)
 from app.schemas import (
     BalanceView,
     ClientProfile,
@@ -14,6 +20,7 @@ from app.schemas import (
     DocumentFilters,
     DocumentView,
     FixtureClient,
+    OperationView,
 )
 
 CURRENCIES = {"933": "BYN", "643": "RUB", "840": "USD", "978": "EUR"}
@@ -76,6 +83,31 @@ async def get_documents(
         DocumentView.model_validate(item.payload)
         for item in await documents_for(session, client_id, filters)
     ]
+
+
+async def get_recent_operations(
+    session: AsyncSession, owner_id: int
+) -> list[OperationView]:
+    await require_client(session, owner_id, owner_id)
+    operations = []
+    for document in await recent_operations_for(session, owner_id, datetime.now(UTC)):
+        executed_at = document.executed_at
+        assert executed_at is not None
+        view = DocumentView.model_validate(document.payload)
+        fields = {item.enumName: item.value for item in view.attributes}
+        operations.append(
+            OperationView(
+                documentId=document.id,
+                executedAt=executed_at,
+                amount=document.amount,
+                currency=CURRENCIES.get(
+                    fields.get("COMMON_COLUMNS_CUSTOMER_CURRENCY_CODE") or ""
+                ),
+                recipientName=fields.get("COMMON_COLUMNS_CONTRAGENT"),
+                purpose=fields.get("PAYMENT_PURPOSE"),
+            )
+        )
+    return operations
 
 
 async def get_balance(session: AsyncSession, iban: str, owner_id: int) -> BalanceView:

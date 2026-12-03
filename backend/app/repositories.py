@@ -1,8 +1,27 @@
+from datetime import datetime, timedelta
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Account, ClientCounterparty, Counterparty, Document
 from app.schemas import DocumentFilters
+
+
+async def recent_operations_for(
+    session: AsyncSession, client_id: int, now: datetime
+) -> list[Document]:
+    return list(
+        await session.scalars(
+            select(Document)
+            .where(
+                Document.client_id == client_id,
+                Document.status_id == 17041,
+                Document.executed_at.between(now - timedelta(hours=48), now),
+            )
+            .order_by(Document.executed_at.desc(), Document.id.desc())
+            .limit(20)
+        )
+    )
 
 
 async def accounts_for(session: AsyncSession, client_id: int) -> list[str]:

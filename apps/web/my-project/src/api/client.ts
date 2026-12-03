@@ -6,6 +6,7 @@ import {
   type Draft,
   type GenerationStream,
   type Message,
+  type Operation,
 } from './types'
 import { readEvents } from './sse'
 
@@ -165,7 +166,7 @@ function isLiveMessage(value: unknown): value is Message {
         optional(data.suggestedAccount, (item) => nullable(item, nonEmpty)) &&
         optional(data.candidates, (item) => arrayOf(item, isCandidate)) &&
         optional(data.items, (item) => arrayOf(item, isSearchItem)) &&
-        optional(data.sourceDocumentId, integer) &&
+        optional(data.sourceDocumentId, (item) => nullable(item, integer)) &&
         optional(data.deficit, decimalAmount) &&
         optional(data.currency, nonEmpty)
       )
@@ -336,6 +337,11 @@ async function request(
 
 const id = encodeURIComponent
 const live: Adapter = {
+  async recentOperations() {
+    const value = await request('/operations', undefined, 'История операций недоступна.')
+    if (!arrayOf(value, isOperation)) invalidResponse()
+    return value
+  },
   async create() {
     const value = await request('/conversations', {})
     if (!object(value) || typeof value.conversationId !== 'string' || !value.conversationId)
@@ -404,6 +410,19 @@ export interface BankDocument {
   id: number
   status: { name: string }
   attributes: { enumName: string; value: string | null }[]
+}
+
+function isOperation(value: unknown): value is Operation {
+  return (
+    object(value) &&
+    integer(value.documentId) &&
+    string(value.executedAt) &&
+    Number.isFinite(Date.parse(value.executedAt)) &&
+    decimalAmount(value.amount) &&
+    nullable(value.currency, string) &&
+    nullable(value.recipientName, string) &&
+    nullable(value.purpose, string)
+  )
 }
 
 function isBankDocument(value: unknown): value is BankDocument {

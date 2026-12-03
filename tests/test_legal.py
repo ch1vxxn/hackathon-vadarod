@@ -28,6 +28,72 @@ async def load() -> str:
         )
 
 
+async def test_ip_legal_sources_and_contextual_followup(
+    client: httpx.AsyncClient, headers: Callable[..., dict[str, str]]
+) -> None:
+    await load()
+    auth = headers()
+    chat = await open_chat(client, auth)
+
+    await send(client, chat, auth, "Хочу оплатить счёт")
+    response = (await send(client, chat, auth, "могу ли я не платить налоги ?")).json()
+    assert response["kind"] == "legal_answer"
+    assert response["data"]["status"] == "supported"
+    citations = response["data"]["citations"]
+    assert citations[0]["locator"] == "ст. 22 подп. 1.2 п. 1, стр. 23"
+    assert citations[0]["url"].startswith("https://pravo.by/")
+    followup = (await send(client, chat, auth, "согласно какому положению ?")).json()
+    assert followup["kind"] == "legal_answer"
+    assert followup["data"]["citations"] == citations
+    assert (await client.get(chat, headers=auth)).json()["activeDraft"] is None
+
+
+@pytest.mark.parametrize(
+    ("question", "expected_source"),
+    [
+        ("Как открыть ИП на 30.06.2027?", "ip-registration-01-place"),
+        ("Как открыть ИП на 01.07.2027?", "ip-registration-01-law-15"),
+        ("Как закрыть ИП на 30.06.2027?", "ip-closure-decree-7"),
+        ("Как закрыть ИП на 01.07.2027?", "ip-closure-law-35"),
+        ("Какие виды деятельности разрешены ИП?", "ip-activity-01-list"),
+        ("Сколько работников может нанять ИП?", "ip-employment-22-limit"),
+        ("Когда ИП платить взносы в ФСЗН?", "ip-social-01-deadline"),
+        ("Какие правила кассы для ИП?", "ip-cash-register-marking"),
+        ("Как ИП вести учёт доходов?", "ip-accounting-22-1-3"),
+        (
+            "Какой налоговый режим может применять ИП?",
+            "ip-regime-01-unified-tax-object",
+        ),
+    ],
+)
+async def test_ip_legal_uses_the_applicable_pravo_fragment(
+    client: httpx.AsyncClient,
+    headers: Callable[..., dict[str, str]],
+    question: str,
+    expected_source: str,
+) -> None:
+    await load()
+    auth = headers()
+    chat = await open_chat(client, auth)
+    reply = (await send(client, chat, auth, question)).json()
+    assert reply["kind"] == "legal_answer"
+    assert reply["data"]["status"] == "supported"
+    citations = reply["data"]["citations"]
+    assert {item["id"] for item in citations} >= {expected_source}
+    assert all(item["url"].startswith("https://pravo.by/") for item in citations)
+
+
+def test_ip_rule_rejects_another_source_domain() -> None:
+    data = json.loads(CORPUS_PATH.read_bytes())
+    item = next(fragment for fragment in data["fragments"] if fragment.get("ipTopic"))
+    item["url"] = "https://etalonline.by/"
+    item["versionHash"] = _digest(
+        {key: value for key, value in item.items() if key != "versionHash"}
+    )
+    with pytest.raises(ValidationError, match="только с pravo.by"):
+        Corpus.model_validate(data)
+
+
 async def test_corpus_validation_preserves_active_version(
     client: httpx.AsyncClient,
     headers: Callable[..., dict[str, str]],

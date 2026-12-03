@@ -30,7 +30,7 @@ from app.models import (
 from app.payment_sms import verify_challenge
 from app.payment_workflow import PENDING, active_draft, draft_view
 from app.schemas import DocumentView
-from app.services import CURRENCIES
+from app.services import CURRENCIES, get_counterparties
 
 Origin = Literal["button", "text"]
 
@@ -245,7 +245,28 @@ async def _record(
         snapshot.update(
             payerUnp=client.profile["unp"], balance=f"{account.balance:.2f}"
         )
-        if card.operation == "supplier":
+        if card.operation == "supplier" and card.sourceDocumentId is None:
+            config = demo_configuration(client)
+            recipients = await get_counterparties(
+                session, draft.owner_id, draft.owner_id, card.recipientUnp, None
+            )
+            if (
+                config is None
+                or card.payerAccount in config.accounts
+                or not any(
+                    row.account == card.recipientAccount
+                    and row.bic == card.recipientBic
+                    and row.name == card.recipientName
+                    for row in recipients
+                )
+            ):
+                raise ApiError(
+                    409,
+                    "INVALID_RECIPIENT",
+                    "Проверьте реквизиты и подготовьте черновик заново.",
+                )
+            snapshot.update(creatorId=config.signer_id, creatorRole=draft.owner_id)
+        elif card.operation == "supplier":
             source = (
                 await session.get(Document, card.sourceDocumentId)
                 if card.sourceDocumentId is not None

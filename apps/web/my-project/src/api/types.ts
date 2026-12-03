@@ -51,7 +51,7 @@ interface Payloads {
     candidates?: { name: string; unp: string }[]
     payrollOptions?: { label: string; value: string }[]
     items?: SearchItem[]
-    sourceDocumentId?: number
+    sourceDocumentId?: number | null
     deficit?: string
     currency?: string
   }
@@ -106,6 +106,14 @@ export interface Conversation {
   messages: Message[]
   activeDraft: Draft | null
 }
+export interface Operation {
+  documentId: number
+  executedAt: string
+  amount: string
+  currency: string | null
+  recipientName: string | null
+  purpose: string | null
+}
 export type InputMode = 'text' | 'voice'
 export interface SmsChallenge {
   challengeId: string
@@ -128,6 +136,7 @@ export interface GenerationStream {
   update(event: GenerationDelta): void
 }
 export interface Adapter {
+  recentOperations(): Promise<Operation[]>
   requestSms(id: string, version: number): Promise<SmsChallenge>
   create(): Promise<{ conversationId: string }>
   read(id: string): Promise<Conversation>

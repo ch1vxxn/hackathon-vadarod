@@ -145,7 +145,7 @@ onBeforeUnmount(() => {
 })
 useEntrance(root, '.enter')
 const quick = [
-  { label: 'Оплатить счёт', icon: FileText, text: 'Повтори последнюю оплату Альфе на 1 000 BYN' },
+  { label: 'Оплатить счёт', icon: FileText, text: 'Хочу оплатить счёт' },
   { label: 'Уплатить налоги', icon: Landmark, text: 'Хочу уплатить налоги' },
   { label: 'Выплатить зарплату', icon: UsersRound, text: 'Хочу выплатить зарплату' },
   { label: 'Перевести себе', icon: ArrowLeftRight, text: 'Хочу перевести себе деньги' },

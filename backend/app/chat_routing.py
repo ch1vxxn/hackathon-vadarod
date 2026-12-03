@@ -21,7 +21,12 @@ from app.forecast_input import (
 from app.legal_workflow import legal_reply
 from app.local_chat import LocalChat
 from app.models import Conversation, ConversationTurn, PaymentDecision
-from app.payment_input import PaymentContext, PaymentInput, parse_payment
+from app.payment_input import (
+    PaymentContext,
+    PaymentInput,
+    is_payment_history_question,
+    parse_payment,
+)
 from app.payment_workflow import active_draft, last_executed_payment, payment_reply
 
 _FINANCIAL = re.compile(
@@ -277,7 +282,13 @@ async def route_chat(
         return legal
     if _OFF_TOPIC.match(command):
         return _message(trace, "assistant_text", _OUT_OF_SCOPE)
-    if not forecast_intent(text) and not _INFORMATION.match(command):
+    explicit_forecast = not (
+        _INFORMATION.match(command.strip('«"')) or _GENERAL_REQUEST.match(command)
+    ) and forecast_intent(text) and (
+        _FINANCIAL.search(command)
+        or re.fullmatch(r"(?:сделай |посчитай )?(?:финансовый )?прогноз[.!?]?", command)
+    )
+    if not explicit_forecast and not _INFORMATION.match(command):
         disbursement = await disbursement_reply(
             session, conversation, bank, text, trace
         )
@@ -285,9 +296,25 @@ async def route_chat(
             return disbursement
 
     unavailable = _unsupported(command)
-    if unavailable and not _INFORMATION.match(command.strip('«"')):
+    if unavailable and not explicit_forecast and not _INFORMATION.match(command.strip('«"')):
         return _message(
             trace, "error", f"Операция «{unavailable}» пока недоступна в Буби."
+        )
+
+    if is_payment_history_question(command):
+        return await payment_reply(
+            session, conversation, bank, text, trace, intent="search"
+        )
+
+    if re.fullmatch(r"(?:хочу\s+)?оплатить сч[её]т[.!]?", command):
+        return await payment_reply(
+            session,
+            conversation,
+            bank,
+            text,
+            trace,
+            intent="draft",
+            from_directory=True,
         )
 
     payment = (
@@ -295,7 +322,11 @@ async def route_chat(
         if conversation.payment_context
         else None
     )
-    parsed = parse_payment(text, missing=payment.missing if payment else None)
+    parsed = parse_payment(
+        text,
+        missing=payment.missing if payment else None,
+        from_directory=payment.from_directory if payment else False,
+    )
     finance = bool(
         _FINANCIAL.search(command)
         or parsed.currency
@@ -318,6 +349,44 @@ async def route_chat(
     supplies_payment_field = bool(
         payment and _supplies_payment_field(payment, parsed, command)
     )
+    pending_payer = (
+        payment if payment and payment.intent == "draft" and payment.amount is not None
+        and "payerAccount" in payment.missing else None
+    )
+    if explicit_forecast:
+        reply = await forecast_reply(
+            session, conversation, bank, text, trace, pending_payment=pending_payer
+        )
+        if reply is not None:
+            return reply
+    if forecast and forecast.waiting and not general and parsed.intent is None:
+        followup = parse_forecast(text, now_minsk().date(), forecast)
+        if (
+            forecast.payer_preview or not supplies_payment_field
+        ) and (
+            followup.until or followup.account or followup.account_position is not None
+            or followup.entries or followup.invalid_date or command == "повтори запрос"
+        ):
+            reply = await forecast_reply(
+                session, conversation, bank, text, trace,
+                pending_payment=pending_payer if forecast.payer_preview else None,
+            )
+            if reply is not None:
+                return reply
+    if (
+        payment
+        and payment.from_directory
+        and parsed.intent is None
+        and not _INFORMATION.match(command.strip('«"'))
+        and (
+            supplies_payment_field
+            or payment_followup
+            or "recipient" in payment.missing
+            and re.fullmatch(r'[а-яёa-z«"][а-яёa-z«»"\s-]{0,80}', command)
+        )
+    ):
+        return await payment_reply(session, conversation, bank, text, trace)
+
     repeat_request = bool(
         re.match(
             r"^(?:пожалуйста[,\s]+)?(?:повтори(?:те)?|повторно\s+(?:подготов\w*|созда\w*))\b",
@@ -325,15 +394,6 @@ async def route_chat(
         )
         and re.search(r"\b(?:плат[её]ж|оплат)\w*", command)
     )
-    if (
-        forecast
-        and forecast.waiting
-        and re.fullmatch(r"до\s+[\w. -]+[.!]?", command)
-        and parse_forecast(text, now_minsk().date(), forecast).until
-    ):
-        reply = await forecast_reply(session, conversation, bank, text, trace)
-        if reply is not None:
-            return reply
     executed: PaymentDecision | None = None
     decision = None
     if isinstance(model, LocalChat) or repeat_request:
@@ -401,6 +461,7 @@ async def route_chat(
                 text,
                 trace,
                 explicit_intent=True,
+                pending_payment=pending_payer,
             )
             if reply is not None:
                 return reply
@@ -445,29 +506,6 @@ async def route_chat(
                 intent=None if keep_context else decision.category,
                 executed=executed,
             )
-    forecast_request = forecast_intent(text) and (
-        finance
-        or bool(
-            re.fullmatch(
-                r"(?:сделай |посчитай )?(?:финансовый )?прогноз[.!?]?", command
-            )
-        )
-    )
-    if forecast and forecast.waiting and not general and parsed.intent is None:
-        followup = parse_forecast(text, now_minsk().date(), forecast)
-        forecast_request = forecast_request or bool(
-            followup.until
-            or followup.account
-            or followup.account_position is not None
-            or followup.entries
-            or followup.invalid_date
-            or command == "повтори запрос"
-        )
-    if forecast_request:
-        reply = await forecast_reply(session, conversation, bank, text, trace)
-        if reply is not None:
-            return reply
-
     if not general and (bank_request or payment_followup):
         if forecast and forecast.waiting and bank_request:
             forecast.waiting = False
@@ -489,6 +527,7 @@ async def route_chat(
                     text,
                     trace,
                     explicit_intent=True,
+                    pending_payment=pending_payer,
                 )
                 if reply is not None:
                     return reply

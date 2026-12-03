@@ -1,14 +1,17 @@
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
+from app import services
+from app.cli import load_fixture, read_fixture
+from app.core import get_settings
+from app.main import app
+from app.models import Account, Client, ClientCounterparty, Counterparty, Document
 from httpx import AsyncClient
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
-from app.cli import load_fixture, read_fixture
-from app.core import get_settings
-from app.models import Account, Client, ClientCounterparty, Counterparty, Document
 
 DEMO = 2000000020
 LOW_BALANCE_CLIENT = 2000000022
@@ -16,6 +19,63 @@ SHARED_ACCOUNT = "BY02BPSB30121962750139330010"
 PRIMARY_ONLY_ACCOUNT = "BY03BPSB30121692710539330020"
 LOW_BALANCE_ACCOUNT = "BY02BPSB30121962750139330011"
 UNKNOWN_BALANCE_ACCOUNT = "BY66BPSB30121962750139330012"
+
+
+async def test_recent_operations_are_scoped_filtered_and_capped(
+    client: AsyncClient,
+    headers: Callable[..., dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2030, 1, 3, 10, tzinfo=UTC)
+    cutoff = now - timedelta(hours=48)
+
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(services, "datetime", FrozenClock)
+    payload = read_fixture().documents[0].document.model_dump()
+
+    def operation(
+        id: int, executed_at: datetime | None, *, status: int = 17041, owner: int = DEMO
+    ) -> Document:
+        return Document(
+            id=id,
+            client_id=owner,
+            doc_type="PAYDOCBY",
+            status_id=status,
+            is_favorite=False,
+            doc_date=now.date() - timedelta(days=10),
+            executed_at=executed_at,
+            amount=Decimal("10.50"),
+            payload=payload,
+        )
+
+    async with app.state.bank_sessions.begin() as session:
+        session.add_all(
+            [
+                operation(1, cutoff),
+                operation(2, cutoff - timedelta(microseconds=1)),
+                operation(3, now + timedelta(microseconds=1)),
+                operation(4, now, status=17042),
+                operation(5, now, owner=LOW_BALANCE_CLIENT),
+                operation(6, None, status=17020),
+            ]
+        )
+    path = "/bubi/v1/operations"
+    assert (await client.get(path)).status_code == 401
+    result = await client.get(path, headers=headers())
+    assert result.status_code == 200
+    assert [item["documentId"] for item in result.json()] == [1]
+    assert result.json()[0]["amount"] == "10.50"
+    other = await client.get(path, headers=headers(LOW_BALANCE_CLIENT))
+    assert [item["documentId"] for item in other.json()] == [5]
+
+    async with app.state.bank_sessions.begin() as session:
+        session.add_all([operation(id, now) for id in range(10, 32)])
+    result = await client.get(path, headers=headers())
+    assert [item["documentId"] for item in result.json()] == list(range(31, 11, -1))
 
 
 async def test_profile_and_counterparty_filters(

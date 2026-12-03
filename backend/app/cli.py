@@ -24,7 +24,7 @@ from app.models import (
 )
 from app.payment_sms import challenge_code, payment_phone
 from app.payment_workflow import PENDING
-from app.schemas import BankFixture
+from app.schemas import BankFixture, FixtureClient
 
 FIXTURE_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "bank.json"
 FIXTURE_LOCK = 354318
@@ -73,18 +73,34 @@ async def load_fixture(
             if mode == "seed" and await session.scalar(select(Client.id).limit(1)):
                 for fixture_client in fixture.clients:
                     client = await session.get(Client, fixture_client.id)
-                    if client and fixture_client.demo_disbursements:
-                        client.profile = {
-                            **client.profile,
-                            "demo_disbursements": fixture_client.demo_disbursements.model_dump(
-                                mode="json"
-                            ),
+                    demo = fixture_client.demo_disbursements
+                    if client is None or demo is None:
+                        continue
+                    previous = FixtureClient.model_validate(
+                        client.profile
+                    ).demo_disbursements
+                    if previous is not None:
+                        employee_accounts = {
+                            row.name: row.iban for row in previous.payroll
                         }
-                        await seed_demo_accounts(
-                            session,
-                            fixture_client.id,
-                            fixture_client.demo_disbursements.accounts,
+                        demo = demo.model_copy(
+                            update={
+                                "payroll": [
+                                    row.model_copy(
+                                        update={"iban": employee_accounts[row.name]}
+                                    )
+                                    if row.name in employee_accounts
+                                    else row
+                                    for row in demo.payroll
+                                ],
+                                "tax": previous.tax or demo.tax,
+                            }
                         )
+                    client.profile = {
+                        **client.profile,
+                        "demo_disbursements": demo.model_dump(mode="json"),
+                    }
+                    await seed_demo_accounts(session, fixture_client.id, demo.accounts)
                 return
             if mode == "reset":
                 if full:

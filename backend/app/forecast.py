@@ -12,6 +12,7 @@ from app.conversation_schemas import DraftView, Message
 from app.forecast_input import (
     LABELS,
     ForecastContext,
+    ForecastEntry,
     ForecastInput,
     ForecastKind,
     forecast_intent,
@@ -20,7 +21,7 @@ from app.forecast_input import (
     parse_forecast,
 )
 from app.models import Conversation, PaymentDraft
-from app.payment_input import parse_payment
+from app.payment_input import PaymentContext, parse_payment
 from app.payment_workflow import CENT, active_draft, draft_view
 from app.schemas import BalanceView, PayDocRequisites
 from app.services import CURRENCIES
@@ -308,6 +309,7 @@ async def _forecast(
     bank: BankGateway,
     trace_id: UUID,
     now: datetime,
+    pending_payment: PaymentContext | None = None,
 ) -> Message:
     context.waiting = True
     if request.conflicting_entries:
@@ -331,6 +333,25 @@ async def _forecast(
             "clarification",
             "Выберите один счёт для прогноза.",
             missing=["account"],
+        )
+    if pending_payment is not None:
+        _apply_inputs(context, request)
+        if request.invalid_date or context.until is None or context.until < now.date():
+            context.until = None
+            return _reply(
+                trace_id,
+                "clarification",
+                "До какой даты посчитать прогноз?",
+                missing=["until"],
+            )
+        return await _payer_forecast(
+            context,
+            pending_payment,
+            request.account,
+            bank,
+            trace_id,
+            now,
+            context.until,
         )
     payment = request.entries.get("payment")
     prior_payment = context.entries.get("payment")
@@ -449,6 +470,95 @@ async def _forecast(
     return _reply(trace_id, "forecast", text, **data.model_dump(mode="json"))
 
 
+async def _payer_forecast(
+    context: ForecastContext,
+    payment: PaymentContext,
+    requested_account: str | None,
+    bank: BankGateway,
+    trace_id: UUID,
+    now: datetime,
+    until: date,
+) -> Message:
+    preview = context.model_copy(deep=True)
+    existing_payment = preview.entries.get("payment")
+    preview.entries["payment"] = ForecastEntry(
+        amount=payment.amount,
+        currency=payment.currency,
+        due=existing_payment.due
+        if existing_payment and _needs_draft(preview)
+        else None,
+    )
+    accounts = []
+    lines = []
+    gaps: set[str] = set()
+    expenses: list[str] = []
+    try:
+        eligible = (await bank.profile()).accounts
+    except BankReadError:
+        return _reply(
+            trace_id,
+            "error",
+            "Список счетов недоступен. Повторите запрос.",
+            code="BANK_READ_FAILED",
+            step="accounts",
+        )
+    if requested_account is not None:
+        eligible = [account for account in eligible if account == requested_account]
+    for account in eligible:
+        try:
+            balance = await bank.balance(account)
+        except BankReadError:
+            lines.append(f"{account} — остаток недоступен.")
+            continue
+        if balance.currency.alphaCode != payment.currency:
+            continue
+        data = await _calculate(preview, None, balance, bank, now, until)
+        if data.unknownExpenses:
+            gaps.update(data.unknownExpenses)
+            continue
+        accounts.append(account)
+        if not expenses:
+            expenses = [
+                f"{item.label.lower()} {item.amount:.2f} {data.currency}"
+                for item in data.items
+            ]
+        result = (
+            f"дефицит {data.firstDeficit.amount:.2f} {data.currency} с {data.firstDeficit.date:%d.%m.%Y}, "
+            if data.firstDeficit
+            else ""
+        )
+        lines.append(
+            f"{account} — {result}остаток {data.remaining:.2f} {data.currency}."
+        )
+    if not accounts:
+        if gaps:
+            context.unresolved = preview.unresolved
+            return _reply(
+                trace_id, "clarification", " ".join(sorted(gaps)), missing=["expenses"]
+            )
+        return _reply(
+            trace_id,
+            "error",
+            "Не удалось рассчитать остаток по подходящему счёту. Повторите запрос или укажите другой счёт для прогноза.",
+            code="BANK_READ_FAILED",
+            step="balance",
+        )
+    context.waiting = False
+    context.payer_preview = False
+    context.unresolved = []
+    summary = (
+        f"Прогноз до {until:%d.%m.%Y} до банковских комиссий. "
+        f"Учтены расходы: {', '.join(expenses)}."
+    )
+    return _reply(
+        trace_id,
+        "clarification",
+        "\n".join([summary, *lines, "Выберите счёт списания для черновика."]),
+        missing=["payerAccount"],
+        accounts=accounts,
+    )
+
+
 async def forecast_from_inputs(
     session: AsyncSession,
     conversation: Conversation,
@@ -470,6 +580,7 @@ async def forecast_reply(
     trace_id: UUID,
     *,
     explicit_intent: bool = False,
+    pending_payment: PaymentContext | None = None,
 ) -> Message | None:
     saved = conversation.forecast_context
     context = (
@@ -486,8 +597,9 @@ async def forecast_reply(
             return None
     now = now_minsk()
     request = parse_forecast(text, now.date(), context)
+    context.payer_preview = pending_payment is not None
     reply = await _forecast(
-        session, conversation, context, request, bank, trace_id, now
+        session, conversation, context, request, bank, trace_id, now, pending_payment
     )
     conversation.forecast_context = context.model_dump(mode="json")
     return reply

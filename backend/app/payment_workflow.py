@@ -121,6 +121,7 @@ def _context(
             recipient_iban=card.recipientAccount,
             purpose=card.purpose,
             source_document_id=card.sourceDocumentId,
+            from_directory=card.sourceDocumentId is None,
             editing_draft=card.draftId,
         )
     if request.intent == "search":
@@ -187,8 +188,11 @@ def _update_context(context: PaymentContext, request: PaymentInput) -> None:
     if request.amount is not None:
         # A numeric answer selecting a document is parsed separately.
         context.amount = request.amount
+        if context.from_directory:
+            context.amount_needs_currency = request.currency is None
     if request.currency is not None:
         context.currency = request.currency
+        context.amount_needs_currency = False
     if request.date_from is not None:
         context.date_from, context.date_to = request.date_from, request.date_to
         context.source_document_id = None
@@ -247,8 +251,8 @@ async def _prepare(
     conversation: Conversation,
     context: PaymentContext,
     active: PaymentDraft | None,
-    doc: DocumentView,
-    operation: PayDocRequisites,
+    doc: DocumentView | None,
+    operation: PayDocRequisites | None,
     counterparties: list[CounterpartyView],
     bank: BankGateway,
     trace_id: UUID,
@@ -266,7 +270,8 @@ async def _prepare(
             reason="invalid_amount",
         )
     purpose = context.purpose
-    if not purpose and context.same_contract:
+    source_id = doc.id if doc else None
+    if not purpose and context.same_contract and operation:
         agreement = re.search(
             r"\bдоговор[ауеом]*\s*№\s*([0-9A-Za-zА-Яа-я/-]+)",
             operation.purpose,
@@ -280,18 +285,20 @@ async def _prepare(
             context,
             ["purpose"],
             "Укажите актуальное назначение платежа.",
-            sourceDocumentId=doc.id,
+            sourceDocumentId=source_id,
         )
 
     choices = [
         entry
         for entry in counterparties
-        if entry.unp == operation.recipient_unp
+        if entry.unp == context.recipient_unp
         and re.fullmatch(IBAN, entry.account)
         and re.fullmatch(r"[A-Z0-9]{8}(?:[A-Z0-9]{3})?", entry.bic)
         and re.fullmatch(r"[0-9]{9}", entry.unp)
     ]
-    recipient_iban = context.recipient_iban or operation.recipient_account
+    recipient_iban = context.recipient_iban or (
+        operation.recipient_account if operation else None
+    )
     matching = [entry for entry in choices if entry.account == recipient_iban]
     if not matching and not context.recipient_iban and len(choices) == 1:
         matching = choices
@@ -304,13 +311,13 @@ async def _prepare(
             if choices
             else "В справочнике нет проверенных реквизитов получателя. Уточните получателя.",
             accounts=[entry.account for entry in choices],
-            sourceDocumentId=doc.id,
+            sourceDocumentId=source_id,
         )
     recipient = matching[0]
 
     accounts = (await bank.profile()).accounts
     payer = context.payer_iban
-    if context.same_account:
+    if context.same_account and operation:
         payer = operation.payer_account
     elif context.account_position is not None:
         if context.account_position < len(accounts):
@@ -325,9 +332,9 @@ async def _prepare(
             "Укажите счёт списания.",
             accounts=list(accounts),
             suggestedAccount=operation.payer_account
-            if operation.payer_account in accounts
+            if operation and operation.payer_account in accounts
             else None,
-            sourceDocumentId=doc.id,
+            sourceDocumentId=source_id,
         )
     try:
         balance = await bank.balance(payer)
@@ -369,7 +376,7 @@ async def _prepare(
         recipientAccount=recipient.account,
         recipientUnp=recipient.unp,
         recipientBic=recipient.bic,
-        sourceDocumentId=doc.id,
+        sourceDocumentId=source_id,
         availableBalance=balance.balance.quantize(CENT),
     )
     payload = details.model_dump(mode="json")
@@ -412,13 +419,18 @@ async def payment_reply(
     *,
     intent: Intent | None = None,
     executed: PaymentDecision | None = None,
+    from_directory: bool = False,
 ) -> Message:
     previous = (
         PaymentContext.model_validate(conversation.payment_context)
         if conversation.payment_context
         else None
     )
-    request = parse_payment(text, missing=previous.missing if previous else None)
+    request = parse_payment(
+        text,
+        missing=previous.missing if previous else None,
+        from_directory=from_directory or bool(previous and previous.from_directory),
+    )
     if intent is not None:
         request.intent = intent
     repeat = request.intent == "repeat"
@@ -430,7 +442,9 @@ async def payment_reply(
         else None
     )
     context: PaymentContext | None
-    if repeat:
+    if from_directory:
+        context = PaymentContext(intent="draft", from_directory=True)
+    elif repeat:
         if executed is None:
             return _message(
                 trace_id,
@@ -513,10 +527,14 @@ async def _process(
     text: str,
     trace_id: UUID,
 ) -> Message:
-    if request.invalid_period:
+    if request.invalid_period and not context.from_directory:
         return _clarify(trace_id, context, ["period"], "Уточните даты периода.")
     try:
-        history = [(doc, doc.requisites()) for doc in await bank.history()]
+        history = (
+            [(doc, doc.requisites()) for doc in await bank.history()]
+            if not context.from_directory
+            else []
+        )
     except (ValidationError, ValueError) as exc:
         raise BankReadError("documents") from exc
     counterparties = await bank.counterparties()
@@ -526,7 +544,11 @@ async def _process(
     requested_doc = next(
         (pair for pair in history if pair[0].id == request.document_id), None
     )
-    if request.document_id is not None and requested_doc is None:
+    if (
+        not context.from_directory
+        and request.document_id is not None
+        and requested_doc is None
+    ):
         return _clarify(
             trace_id,
             context,
@@ -534,6 +556,8 @@ async def _process(
             "Платёж с этим ID не найден. Укажите другой ID.",
         )
     recipients = _choose_recipient(names, text, request, context)
+    if context.from_directory:
+        recipients = [unp for unp in recipients if unp in names]
     if (
         requested_doc
         and request.recipient_unp is None
@@ -580,6 +604,8 @@ async def _process(
             missing,
             "Укажите получателя и сумму."
             if "amount" in missing
+            else "Получатель не найден в справочнике. Уточните название или УНП."
+            if context.from_directory
             else "Уточните название или УНП получателя. Можно указать другой период.",
         )
 
@@ -604,6 +630,26 @@ async def _process(
         and context.amount is None
     ):
         return _clarify(trace_id, context, ["amount"], "Укажите сумму платежа.")
+    if context.from_directory:
+        if context.amount is not None and context.amount_needs_currency:
+            amount = format(context.amount.normalize(), "f")
+            return _clarify(
+                trace_id,
+                context,
+                ["currency"],
+                f"Сумма {amount} BYN? Укажите валюту, например «BYN», или введите сумму с валютой.",
+            )
+        return await _prepare(
+            session,
+            conversation,
+            context,
+            active,
+            None,
+            None,
+            counterparties,
+            bank,
+            trace_id,
+        )
     matches = [
         (doc, item)
         for doc, item in history

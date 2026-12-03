@@ -21,6 +21,7 @@ from app.legal_answers import (
     without_period,
 )
 from app.legal_documents import asks_about_other_law, document_reply
+from app.legal_ip import ip_legal_reply
 from app.local_chat import LocalChat
 from app.models import Conversation
 
@@ -58,6 +59,9 @@ async def legal_reply(
     document = await document_reply(session, model, command, trace, today)
     if document is not None:
         return document
+    ip_answer = await ip_legal_reply(session, conversation, command, trace, today)
+    if ip_answer is not None:
+        return ip_answer
     context = (
         LegalContext.model_validate(conversation.legal_context)
         if conversation.legal_context

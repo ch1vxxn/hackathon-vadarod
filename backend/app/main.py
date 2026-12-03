@@ -27,7 +27,7 @@ from app.conversation_schemas import Message
 from app.core import get_settings
 from app.errors import ApiError
 from app.local_chat import LocalChat
-from app.schemas import DocumentFilters, DocumentView
+from app.schemas import DocumentFilters, DocumentView, OperationView
 
 
 @asynccontextmanager
@@ -96,6 +96,11 @@ async def documents(
     session: BankSession, owner: Owner, filters: Annotated[DocumentFilters, Query()]
 ) -> list[DocumentView]:
     return await services.get_documents(session, owner, owner, filters)
+
+
+@app.get("/bubi/v1/operations", response_model=list[OperationView])
+async def recent_operations(session: BankSession, owner: Owner) -> list[OperationView]:
+    return await services.get_recent_operations(session, owner)
 
 
 @app.get("/healthz")
