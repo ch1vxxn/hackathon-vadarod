@@ -15,8 +15,10 @@ struct RootView: View {
     @AppStorage("bubi.appearance") private var appearance = "system"
     @State private var showsSplash = true
     @State private var splashStartedAt: Date?
-    private static let orbitSeconds = 1.26
+    private static let orbitSeconds = 0.62
     @State private var showsHistory = false
+    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.18)))
+    private var drawerOffset: CGFloat = 0
     @State private var showsStart = true
 
     var body: some View {
@@ -40,14 +42,14 @@ struct RootView: View {
                     splashStartedAt = .now
                     try await Task.sleep(for: .seconds(Self.orbitSeconds))
                 } catch { return }
-                withAnimation(.easeInOut(duration: 0.30)) {
+                withAnimation(.easeOut(duration: 0.16)) {
                     showsSplash = false
                 }
             }
     }
 
     private var launchSplash: some View {
-        TimelineView(.animation(paused: reduceMotion)) { frame in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { frame in
             let elapsed = splashStartedAt.map { frame.date.timeIntervalSince($0) } ?? 0
             let progress = min(1, max(0, elapsed / Self.orbitSeconds))
             BubiLaunchOrbit(progress: progress)
@@ -104,7 +106,7 @@ struct RootView: View {
             let width = min(390, geometry.size.width * 0.88)
             ZStack(alignment: .leading) {
                 if showsHistory {
-                    Color.black.opacity(0.35)
+                    Color.black.opacity(0.35 * max(0, 1 + drawerOffset / max(1, width)))
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture { setHistory(open: false) }
@@ -132,6 +134,8 @@ struct RootView: View {
                     .frame(width: width, height: geometry.size.height)
                     .accessibilityAddTraits(.isModal)
                     .accessibilityAction(.escape) { setHistory(open: false) }
+                    .offset(x: drawerOffset)
+                    .simultaneousGesture(closeDrawerGesture(width: width))
                     .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
                     .zIndex(1)
                 }
@@ -146,6 +150,21 @@ struct RootView: View {
 
     private func setHistory(open: Bool) {
         showsHistory = open
+    }
+
+    private func closeDrawerGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 24, coordinateSpace: .global)
+            .updating($drawerOffset) { value, offset, _ in
+                let movement = value.translation
+                let slidesLeft = -movement.width > abs(movement.height) * 1.6
+                offset = !reduceMotion && slidesLeft ? max(-width, movement.width) : 0
+            }
+            .onEnded { value in
+                let movement = value.translation
+                guard -movement.width > abs(movement.height) * 1.6,
+                      movement.width < -60 else { return }
+                setHistory(open: false)
+            }
     }
 }
 
@@ -178,6 +197,9 @@ private struct BubiLaunchOrbit: View {
         .init(orbit: 122, inclination: -0.62, startingAngle: 4.1, revolutions: 0.59, size: 4.5, color: 0x77ddd4),
         .init(orbit: 133, inclination: 0.23, startingAngle: 1.9, revolutions: 0.52, size: 3.8, color: 0xd7ffe7)
     ]
+    private static let orbitPoints = moons.map { moon in
+        (0...60).map { moon.offset(at: Double($0) * 2 * .pi / 60) }
+    }
 
     let progress: Double
 
@@ -216,10 +238,9 @@ private struct BubiLaunchOrbit: View {
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let alpha = (1 - dissolve) * min(1, 0.55 + progress * 5)
 
-            for moon in Self.moons {
+            for (index, moon) in Self.moons.enumerated() {
                 if !front {
-                    let points = (0...60).map { moon.offset(at: Double($0) * 2 * .pi / 60) }
-                    context.stroke(path(points, around: center), with: .color(moon.tint.opacity(0.18 * alpha)),
+                    context.stroke(path(Self.orbitPoints[index], around: center), with: .color(moon.tint.opacity(0.18 * alpha)),
                                    lineWidth: 0.8)
                 }
 

@@ -476,6 +476,39 @@ async def test_sms_resend_and_expiration(
         )
 
 
+@pytest.mark.parametrize(
+    ("text", "amount", "needs_currency"),
+    [
+        ("переведи альфа 500 Бунов", "500.00", False),
+        ("перевод альфа 500", "500.00", True),
+        ("подготовь 1000 бунов альфе", "1000.00", False),
+    ],
+)
+async def test_direct_transfer_creates_draft_and_requires_sms(
+    client: httpx.AsyncClient, headers: Callable[..., dict[str, str]],
+    text: str, amount: str, needs_currency: bool,
+) -> None:
+    auth = headers()
+    chat = await open_chat(client, auth)
+    initial = (await send(client, chat, auth, text)).json()
+    if needs_currency:
+        assert initial["data"]["missing"] == ["currency"]
+        assert "500 BYN" in initial["text"]
+        initial = (await send(client, chat, auth, "BYN")).json()
+    assert initial["data"]["missing"] == ["purpose"]
+    await send(client, chat, auth, "Назначение: Оплата по счёту")
+    reply = (await send(client, chat, auth, "С первого счёта")).json()
+    assert reply["kind"] == "draft"
+    assert "confirm" in reply["actions"]
+    card = reply["data"]
+    assert card["amount"] == amount
+    assert card["recipientName"] == "ООО Альфа"
+    assert card["sourceDocumentId"] is None
+    await sms_proof(client, auth, card["draftId"])
+    async with app.state.sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(BankWriteReceipt)) == 0
+
+
 async def test_new_invoice_payment_uses_directory_without_previous_document(
     client: httpx.AsyncClient, headers: Callable[..., dict[str, str]]
 ) -> None:

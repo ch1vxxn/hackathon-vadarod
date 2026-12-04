@@ -62,6 +62,69 @@ async def test_ip_legal_sources_and_contextual_followup(
     assert (await client.get(chat, headers=auth)).json()["activeDraft"] is None
 
 
+async def test_tax_consequences_keep_the_chat_topic_and_pending_payment(
+    client: httpx.AsyncClient,
+    headers: Callable[..., dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        legal_workflow, "now_minsk", lambda: datetime(2026, 12, 3, 12, tzinfo=MINSK)
+    )
+    await load()
+    auth = headers()
+    chat = await open_chat(client, auth)
+
+    pending = (await send(client, chat, auth, "Переведи Альфе 500 BYN")).json()
+    assert pending["data"]["missing"] == ["purpose"]
+    response = (await send(client, chat, auth, "я не хочу платить налоги")).json()
+    assert response["kind"] == "legal_answer"
+    assert "режим" in response["text"]
+
+    reply = (await send(client, chat, auth, "а что будет если не заплачу")).json()
+    assert reply["kind"] == "legal_answer"
+    assert reply["data"]["status"] == "supported"
+    assert "пени" in reply["text"]
+    assert "взыскать" in reply["text"]
+    citations = reply["data"]["citations"]
+    assert {item["id"] for item in citations} == {
+        "ip-tax-55-penalties",
+        "ip-tax-61-recovery",
+    }
+    assert all(item["url"].startswith("https://pravo.by/") for item in citations)
+    explanation = (
+        await client.get(
+            f"/bubi/v1/traces/{reply['traceId']}/explanation", headers=auth
+        )
+    ).json()
+    assert "03.12.2026" in explanation["text"]
+    assert explanation["data"]["citations"] == citations
+    assert any("ст. 55" in label for label in explanation["data"]["sources"])
+    sources = (await send(client, chat, auth, "Согласно какому положению?")).json()
+    assert sources["data"]["citations"] == citations
+    regime = (await send(client, chat, auth, "Подоходный налог")).json()
+    assert "вид деятельности" in regime["text"]
+
+    resumed = (await send(client, chat, auth, "Назначение: Оплата за поставку")).json()
+    assert resumed["data"]["missing"] == ["payerAccount"]
+    draft_reply = (await send(client, chat, auth, "С первого счёта")).json()
+    assert draft_reply["kind"] == "draft"
+    assert draft_reply["data"]["amount"] == "500.00"
+    assert draft_reply["data"]["purpose"] == "Оплата за поставку"
+
+    other_chat = await open_chat(client, auth)
+    vague = (await send(client, other_chat, auth, "а что будет если не заплачу")).json()
+    assert vague["data"]["status"] == "needs_context"
+    assert not vague["data"]["citations"]
+    clarified = (await send(client, other_chat, auth, "Про налог")).json()
+    assert clarified["data"]["citations"] == citations
+    explicit = (
+        await send(
+            client, other_chat, auth, "Что будет, если не уплатить налоги вовремя?"
+        )
+    ).json()
+    assert explicit["data"]["citations"] == citations
+
+
 async def test_single_tax_flow_requires_location_and_quarter(
     client: httpx.AsyncClient, headers: Callable[..., dict[str, str]]
 ) -> None:
@@ -251,8 +314,13 @@ async def test_five_legal_cases_and_local_model_isolation(
         explanation = await client.get(
             f"/bubi/v1/traces/{supported['traceId']}/explanation", headers=auth
         )
-        assert version in explanation.json()["text"]
-        assert "nk-217-p3-2026" in explanation.json()["data"]["sources"]
+        explained = explanation.json()
+        assert version not in explained["text"]
+        assert "Подать декларацию нужно до 22.04.2026" in explained["text"]
+        assert "уплатить налог — до 22.04.2026" in explained["text"]
+        assert "nk-217-p3-2026" in explained["data"]["sourceIds"]
+        assert explained["data"]["citations"] == data["citations"]
+        assert any("ст. 217" in label for label in explained["data"]["sources"])
 
     app.state.chat_model = None
     unknown = (

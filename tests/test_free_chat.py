@@ -388,9 +388,7 @@ async def test_transfer_collects_fields_even_if_model_refuses(
                 "reason": "invalid_amount",
             }
             source = await turn("1000 BYN")
-            assert cast(dict[str, object], source["data"])["missing"] == ["documentId"]
-            purpose = await turn("20095193")
-            assert cast(dict[str, object], purpose["data"])["missing"] == ["purpose"]
+            assert cast(dict[str, object], source["data"])["missing"] == ["purpose"]
             account = await turn("Назначение: Оплата по договору № 12")
             assert cast(dict[str, object], account["data"])["missing"] == [
                 "payerAccount"
@@ -399,7 +397,7 @@ async def test_transfer_collects_fields_even_if_model_refuses(
             data = cast(dict[str, object], ready["data"])
             assert ready["kind"] == "draft"
             assert data["amount"] == "1000.00" and data["recipientName"] == "ООО Альфа"
-            assert data["sourceDocumentId"] == 20095193
+            assert data["sourceDocumentId"] is None
         finally:
             app.state.chat_model = None
     assert calls > 0
@@ -413,9 +411,9 @@ async def test_transfer_collects_fields_even_if_model_refuses(
 @pytest.mark.parametrize(
     "answers",
     [
-        (("100 бун для ООО Альфа", ["documentId"]),),
-        (("Для ООО Альфа", ["amount"]), ("100 бунов", ["documentId"])),
-        (("100 бун", ["recipient"]), ("Для ООО Альфа", ["documentId"])),
+        (("100 бун для ООО Альфа", ["purpose"]),),
+        (("Для ООО Альфа", ["amount"]), ("100 бунов", ["purpose"])),
+        (("100 бун", ["recipient"]), ("Для ООО Альфа", ["purpose"])),
     ],
 )
 async def test_payment_clarification_keeps_amount_and_recipient(
@@ -445,14 +443,13 @@ async def test_payment_clarification_keeps_amount_and_recipient(
                 response = (await send(client, url, auth, text)).json()
                 assert response["kind"] == "clarification"
                 assert response["data"]["missing"] == missing
-            await send(client, url, auth, "20095193")
             await send(client, url, auth, "Назначение: Оплата по договору № 12")
             ready = (await send(client, url, auth, "С первого счёта")).json()
             assert ready["kind"] == "draft"
             assert ready["data"]["amount"] == "100.00"
             assert ready["data"]["currency"] == "BYN"
             assert ready["data"]["recipientName"] == "ООО Альфа"
-            assert ready["data"]["sourceDocumentId"] == 20095193
+            assert ready["data"]["sourceDocumentId"] is None
         finally:
             app.state.chat_model = previous
     async with app.state.sessions() as session:

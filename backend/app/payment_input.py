@@ -17,6 +17,10 @@ _NUMBER = (
 )
 _WORD_AMOUNT = r"полторы тысячи|(?:одну? )?тысяч[ау]|две тысячи|три тысячи"
 AMOUNT_TOKEN = rf"(?<![\w.,+\-−])(?P<amount>{_NUMBER}|{_WORD_AMOUNT})(?![\d.,])"
+DIRECT_TRANSFER = re.compile(
+    rf"^(?:пожалуйста[,\s]+)?(?:переведи(?:те)?\s+|"
+    rf"перевод\s+[а-яёa-z«\"][а-яёa-z«»\"\s-]*\s+{AMOUNT_TOKEN}(?!\w))"
+)
 _SAME_CONTRACT = re.compile(r"\bпо тому же договору|\bто же назначение")
 _PAYMENT_CHAIN = re.compile(
     r"^(?P<source>(?:пожалуйста[,\s]+)?(?:найди|поищи|отыщи|покажи|посмотри|подними)(?:те)?"
@@ -99,7 +103,7 @@ def _intent(text: str) -> Intent | None:
         r"\b(?:измен|поменя|замен|исправ|увелич|уменьш)\w*|\b(?:больше|меньше)\b", text
     ):
         return "edit"
-    if re.search(
+    if DIRECT_TRANSFER.match(text) or re.search(
         r"\b(?:подготов|созда|созд|сдела|сформ|оплатить|оплати|заплати|перевед|повтори)\w*|\bнов\w*\s+плат[её]ж",
         text,
     ):
@@ -232,9 +236,12 @@ def parse_payment(
     result.amount = parse_amount(amount_text, allow_leading=chain is not None)
     if (
         from_directory
-        and any(field in requested for field in ("recipient", "amount", "currency"))
+        and (
+            result.intent == "draft"
+            or result.intent is None
+            and any(field in requested for field in ("recipient", "amount", "currency"))
+        )
         and result.amount is None
-        and result.intent is None
         and not result.currency
     ):
         short_reply = re.fullmatch(

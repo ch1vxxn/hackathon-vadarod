@@ -428,7 +428,7 @@ async def payment_reply(
     )
     request = parse_payment(
         text,
-        missing=previous.missing if previous else None,
+        missing=previous.missing if previous and not from_directory else None,
         from_directory=from_directory or bool(previous and previous.from_directory),
     )
     if intent is not None:

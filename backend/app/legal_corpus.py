@@ -13,6 +13,7 @@ SourceRole = Literal[
 ]
 IpTopic = Literal[
     "tax_obligation",
+    "tax_nonpayment",
     "tax_regime",
     "registration",
     "closure",

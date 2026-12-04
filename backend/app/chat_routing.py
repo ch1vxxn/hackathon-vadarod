@@ -22,6 +22,7 @@ from app.legal_workflow import legal_reply
 from app.local_chat import LocalChat
 from app.models import Conversation, ConversationTurn, PaymentDecision
 from app.payment_input import (
+    DIRECT_TRANSFER,
     PaymentContext,
     PaymentInput,
     is_payment_history_question,
@@ -36,7 +37,6 @@ _FINANCIAL = re.compile(
 _PAYMENT_COMMAND = re.compile(
     r"\b(?:плат[её]ж|оплат|перевод|деньг|денег|транзакц|перечисл|получател|документ|сумм|черновик|реквизит)\w*"
 )
-_TRANSFER_REQUEST = re.compile(r"^(?:пожалуйста[,\s]+)?переведи(?:те)?\s+")
 _COMMAND_SIGNAL = re.compile(
     r"\b(?:подним|най|ищ|посмотр|покаж|отыщ|достан|собер|созд|сдела|сформ|оформ|подготов"
     r"|поправ|измени|поменя|исправ|перечисл|хочу|нужно|нужен|последн|спрогноз|прогноз|хватит)\w*"
@@ -440,14 +440,35 @@ async def route_chat(
             session, conversation, model, text, trace, result=decision
         )
     transfer_request = parsed.intent == "draft" and bool(
-        _TRANSFER_REQUEST.match(command) and (bank_request or parsed.amount is not None)
+        DIRECT_TRANSFER.match(command) and (bank_request or parsed.amount is not None)
     )
-    new_payment = transfer_request or parsed.intent == "search_then_draft"
+    prepare_request = (
+        parsed.intent == "draft"
+        and parsed.amount is not None
+        and re.match(r"^(?:пожалуйста[,\s]+)?подготовь(?:те)?\s+", command)
+        and not (payment and payment.source_document_id is not None)
+    )
+    direct_payment = transfer_request or prepare_request
+    new_payment = direct_payment or parsed.intent == "search_then_draft"
     if new_payment or supplies_payment_field:
         if forecast and forecast.waiting and new_payment:
             forecast.waiting = False
             conversation.forecast_context = forecast.model_dump(mode="json")
-        return await payment_reply(session, conversation, bank, text, trace)
+        return await payment_reply(
+            session,
+            conversation,
+            bank,
+            text,
+            trace,
+            from_directory=direct_payment and not (
+                parsed.document_id is not None
+                or parsed.latest
+                or parsed.same_contract
+                or parsed.same_account
+                or parsed.date_from is not None
+                or parsed.invalid_period
+            ),
+        )
     if (
         repeat_request
         and executed is not None

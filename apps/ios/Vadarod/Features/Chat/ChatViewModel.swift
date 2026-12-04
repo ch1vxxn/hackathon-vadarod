@@ -35,6 +35,7 @@ final class ChatViewModel {
     private var busy = false
     private var isConnecting = false
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var historySyncTask: Task<Void, Never>?
     private var retryCreate = false
     private(set) var hasQueuedNewChat = false
     private var pathMonitor: NWPathMonitor?
@@ -170,6 +171,7 @@ final class ChatViewModel {
         guard !isConnecting, !busy || refreshTask != nil else { throw APIError.operationInProgress }
         isConnecting = true
         defer { isConnecting = false }
+        historySyncTask?.cancel()
 
         if let refreshTask {
             refreshTask.cancel()
@@ -284,6 +286,8 @@ final class ChatViewModel {
 
     private func run(_ phase: State = .loading, isRefresh: Bool = false,
                      _ operation: @escaping @MainActor () async throws -> Void) {
+        historySyncTask?.cancel()
+        historySyncTask = nil
         let previous = state
         busy = true
         state = phase
@@ -328,6 +332,17 @@ final class ChatViewModel {
             }
         }
         if isRefresh { refreshTask = task }
+    }
+
+    private func syncHistoryAfterReply() {
+        historySyncTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+                try await self?.readConversation()
+            } catch {
+                if !Task.isCancelled { self?.historyNeedsRefresh = true }
+            }
+        }
     }
 
     private enum PaymentAttempt: Codable, Sendable {
@@ -423,6 +438,7 @@ final class ChatViewModel {
         outgoingPreview = Message(localID: body.clientMessageId.uuidString, text: body.text)
         clearComposer(after: body)
         run(.sending) {
+            var receivedReply = false
             do {
                 let message = try await self.sendRequest(body)
                 if let ref = body.draftRef {
@@ -430,6 +446,7 @@ final class ChatViewModel {
                     else { self.finishPayment(message, ref: ref) }
                 }
                 self.accept(message, sent: body)
+                receivedReply = true
             } catch let APIError.staleDraft(current, text) {
                 if let ref = body.draftRef { self.clearPayment(ref) }
                 self.restoreComposer(after: body)
@@ -450,6 +467,10 @@ final class ChatViewModel {
             // A successful POST already delivered the response. A slow or failed GET
             // should not turn it into a failed send or replay the POST.
             self.state = .success
+            if receivedReply && body.draftRef == nil {
+                self.syncHistoryAfterReply()
+                return
+            }
             do {
                 try await self.readConversation()
             } catch is CancellationError {

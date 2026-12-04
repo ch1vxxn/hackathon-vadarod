@@ -1,3 +1,4 @@
+from datetime import date
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import JsonValue
@@ -7,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit import emit
 from app.conversation_schemas import Message
 from app.errors import ApiError
-from app.models import TraceEvent
+from app.models import ConversationTurn, TraceEvent
 
 BANK_NAMES = {
     "documents": "историю исполненных поручений",
@@ -85,6 +86,15 @@ def _forecast_facts(data: dict[str, JsonValue], facts: dict[str, JsonValue]) -> 
         ]
 
 
+def _display_date(value: JsonValue) -> str | None:
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value).strftime("%d.%m.%Y")
+        except ValueError:
+            pass
+    return None
+
+
 def _describe(row: TraceEvent) -> str | None:
     facts = row.facts
     if row.step.startswith("bank."):
@@ -124,18 +134,27 @@ def _describe(row: TraceEvent) -> str | None:
         )
     if row.step == "legal.retrieval":
         if row.outcome == "supported":
-            return (
-                f"По корпусу {facts['corpusVersion']} для периода по {facts['applicableDate']} "
-                f"подтверждены сроки подачи {facts['filingDate']} и уплаты {facts['paymentDate']}."
-            )
+            period = _display_date(facts.get("applicableDate"))
+            filing = _display_date(facts.get("filingDate"))
+            payment = _display_date(facts.get("paymentDate"))
+            if period and filing and payment:
+                return (
+                    f"Для отчётного периода по {period} сроки проверены по Налоговому "
+                    f"кодексу и календарю рабочих дней. Подать декларацию нужно до {filing} "
+                    f"включительно, уплатить налог — до {payment} включительно."
+                )
+            if period:
+                return f"Ответ основан на нормах, действующих на {period}."
+            return "Для ответа проверены официальные источники."
         reasons = {
-            "corpus_unavailable": "Индекс правового корпуса недоступен.",
-            "topic_outside": "Тема или категория плательщика выходит за рамки корпуса.",
-            "sources_incomplete": "Для заданного периода нет согласованных источников и календаря.",
-            "calendar_incomplete": "В корпусе нет нужных рабочих дней для расчёта переноса.",
+            "corpus_unavailable": "Правовые источники временно недоступны.",
+            "topic_outside": "Для этой темы или категории плательщика нет проверенных материалов.",
+            "sources_incomplete": "Для заданного периода не удалось подтвердить сроки по источникам.",
+            "calendar_incomplete": "Для переноса срока не хватает данных о рабочих днях.",
         }
-        reason = str(facts.get("reason") or "уточнение")
-        return reasons.get(reason, f"Для ответа нужно {reason}.")
+        return reasons.get(
+            str(facts.get("reason")), "Для ответа нужны дополнительные сведения."
+        )
     if row.step != "response":
         return None
     if "balance" in facts and "remaining" in facts:
@@ -206,6 +225,26 @@ async def explain(
         sources.extend(row.facts.get("sourceIds") or [])
         assumptions.extend(row.facts.get("assumptions") or [])
         assumptions.extend(row.facts.get("unknownExpenses") or [])
+    legal: dict[str, JsonValue] = {}
+    if any(row.step == "response" and row.outcome == "legal_answer" for row in rows):
+        saved = await session.scalar(
+            select(ConversationTurn.assistant_message).where(
+                ConversationTurn.trace_id == trace_id,
+                ConversationTurn.conversation_id == rows[0].conversation_id,
+            )
+        )
+        if saved and saved.get("kind") == "legal_answer":
+            citations = saved["data"].get("citations", [])
+            legal = {
+                "sourceIds": list(dict.fromkeys(sources)),
+                "citations": citations,
+            }
+            sources = [
+                " · ".join(filter(None, (citation["title"], citation["locator"])))
+                for citation in citations
+            ]
+            if not steps:
+                steps = [saved["text"]]
     return Message(
         messageId=uuid5(NAMESPACE_URL, f"bubi:explanation:{reply_trace or trace_id}"),
         traceId=reply_trace or trace_id,
@@ -219,6 +258,7 @@ async def explain(
             "sources": list(dict.fromkeys(sources)),
             "assumptions": list(dict.fromkeys(assumptions)),
             "explainedTraceId": str(trace_id),
+            **legal,
         },
     )
 

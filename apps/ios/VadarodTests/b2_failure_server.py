@@ -34,6 +34,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(401, {})
         with lock:
             replies = list(histories.get(dialog, []))
+        if dialog.startswith("slowSync-") and replies:
+            time.sleep(12)
         if dialog.startswith(("previous-", "failedCreate-")):
             old = message("Предыдущий диалог", "user")
             old["messageId"] = dialog
@@ -59,6 +61,11 @@ class Handler(BaseHTTPRequestHandler):
             same = attempts.setdefault(dialog, body) == body
             if scenario == "conflict":
                 histories[dialog] = [message("История обновлена после конфликта", "assistant")]
+        if scenario == "slowSync":
+            answer = message("Готово: " + body["text"], "assistant")
+            with lock:
+                histories.setdefault(dialog, []).extend([message(body["text"], "user"), answer])
+            return self.reply(200, answer)
         if scenario == "conflict" or not same:
             return self.reply(409, {"text": conflict})
         if first:

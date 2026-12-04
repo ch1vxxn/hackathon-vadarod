@@ -12,7 +12,10 @@ struct ChatView: View {
     @State private var isFollowingLatest = true
     @State private var messageTrace: MessageTrace?
 
-    private struct MessageTrace: Identifiable { let id: String }
+    private struct MessageTrace: Identifiable {
+        let id: String
+        let message: Message
+    }
     @Environment(\.theme) var theme
 
     var body: some View {
@@ -37,6 +40,13 @@ struct ChatView: View {
                 transcript
             }
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24).onEnded { value in
+                guard value.translation.width > 60,
+                      abs(value.translation.width) > abs(value.translation.height) * 1.6 else { return }
+                showMenu()
+            }
+        )
         .onDisappear { dictation.stop() }
         .onChange(of: composing) { _, focused in
             if focused {
@@ -62,7 +72,7 @@ struct ChatView: View {
         .background { HomeBackground() }
         .toolbarVisibility(.hidden, for: .navigationBar)
         .sheet(item: $messageTrace) { trace in
-            TraceSheet(traceID: trace.id, api: APIClient(settings: model.settings))
+            TraceSheet(traceID: trace.id, message: trace.message, api: APIClient(settings: model.settings))
         }
     }
 
@@ -191,7 +201,7 @@ struct ChatView: View {
         return {
             composing = false
             dictation.stop()
-            messageTrace = MessageTrace(id: traceID)
+            messageTrace = MessageTrace(id: traceID, message: message)
         }
     }
 
@@ -227,7 +237,7 @@ struct ChatView: View {
     // MARK: - Header
     private var chatHeader: some View {
         HStack {
-            Button { composing = false; dictation.stop(); openMenu() } label: {
+            Button(action: showMenu) {
                 EmeraldIcon(symbol: "line.3.horizontal")
                     .emeraldSurface(Circle(), material: .ultraThinMaterial)
             }
@@ -274,6 +284,12 @@ struct ChatView: View {
     private func enterChat() {
         showsStart = false
         model.openQueuedChat()
+    }
+
+    private func showMenu() {
+        composing = false
+        dictation.stop()
+        openMenu()
     }
 
     private func returnToStart() {

@@ -21,7 +21,7 @@ from app.legal_answers import (
     without_period,
 )
 from app.legal_documents import asks_about_other_law, document_reply
-from app.legal_ip import ip_legal_reply
+from app.legal_ip import ip_legal_reply, tax_nonpayment_reply
 from app.legal_tax import TaxContext, tax_guidance
 from app.local_chat import LocalChat
 from app.models import Conversation
@@ -63,19 +63,30 @@ async def legal_reply(
         if conversation.legal_context
         else None
     )
+    nonpayment = await tax_nonpayment_reply(
+        session, conversation, command, trace, today
+    )
+    if nonpayment is not None:
+        return nonpayment
     tax, updated = tax_guidance(command, context.tax if context else None, trace, today)
-    if tax is not None or (context and context.tax):
+    if tax is not None:
         context = context or LegalContext(query=parse_legal(""))
         context.tax = updated
         conversation.legal_context = context.model_dump(mode="json")
-        if tax is not None:
-            return tax
+        return tax
     document = await document_reply(session, model, command, trace, today)
-    if document is not None:
-        return document
-    ip_answer = await ip_legal_reply(session, conversation, command, trace, today)
-    if ip_answer is not None:
-        return ip_answer
+    legal_reference = document or await ip_legal_reply(
+        session, conversation, command, trace, today
+    )
+    if (
+        context
+        and context.tax
+        and (legal_reference is None or not legal_reference.data.get("citations"))
+    ):
+        context.tax = None
+        conversation.legal_context = context.model_dump(mode="json")
+    if legal_reference is not None:
+        return legal_reference
     bare_mixed = bool(_BARE_MIXED.fullmatch(command))
     requesting_legal = is_legal_question(command)
     period_update = period_followup(command)

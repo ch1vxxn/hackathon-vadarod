@@ -2,6 +2,25 @@ import XCTest
 
 final class CheckpointTests: XCTestCase {
     @MainActor
+    func testSwipeRightOpensWorkspaceAndLeftClosesIt() {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["chatHistory"].waitForExistence(timeout: 5))
+        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.20, dy: 0.40))
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.40))
+        let opened = app.buttons["workspaceChats"]
+        right.press(forDuration: 0.05, thenDragTo: left)
+        XCTAssertFalse(opened.exists)
+        left.press(forDuration: 0.05, thenDragTo: right)
+        XCTAssertTrue(opened.waitForExistence(timeout: 5))
+        app.swipeUp()
+        XCTAssertTrue(opened.exists)
+        right.press(forDuration: 0.05, thenDragTo: left)
+        XCTAssertTrue(app.buttons["chatHistory"].waitForExistence(timeout: 5))
+        XCTAssertFalse(opened.exists)
+    }
+
+    @MainActor
     func testMainComposerAndWorkspaceNavigation() {
         let app = XCUIApplication()
         app.launch()
@@ -218,6 +237,28 @@ final class CheckpointTests: XCTestCase {
         let headline = element(containing: "Прогноз до", in: app)
         reveal(headline, in: app)
         XCTAssertTrue(headline.exists)
+    }
+
+    @MainActor
+    func testLegalExplanationShowsSourcesAndCollapsesRequestID() throws {
+        let app = launchLive(try LiveSettings())
+        enterChatFromStart(app)
+        let why = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "trace-")).firstMatch
+        XCTAssertTrue(why.waitForExistence(timeout: 12))
+        reveal(why, in: app)
+        why.tap()
+        XCTAssertTrue(app.navigationBars["Почему?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(element(containing: "Подать декларацию нужно не позднее 20.01.2027", in: app).exists)
+        XCTAssertTrue(element(containing: "Уплатить налог нужно не позднее 22.01.2027", in: app).exists)
+        XCTAssertTrue(element(containing: "ст. 217", in: app).exists)
+        XCTAssertFalse(element(containing: "nk-217-p3-2026", in: app).exists)
+        XCTAssertFalse(app.staticTexts["Идентификатор запроса"].exists)
+        capture("Правовые основания", app)
+        app.swipeUp()
+        let support = app.buttons["Для поддержки"]
+        reveal(support, in: app)
+        support.tap()
+        XCTAssertTrue(app.staticTexts["Идентификатор запроса"].exists)
     }
 
     private struct HistoryMessage: Decodable {

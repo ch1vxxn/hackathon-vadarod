@@ -10,7 +10,7 @@ from app.core import get_settings
 from app.legal_answers import _answer, _period, parse_legal
 
 _OBLIGATION = re.compile(
-    r"\b(?:могу ли я|может ли ип|можно ли|вправе ли ип)\s+не\s+(?:платить|уплачивать)\s+(?:(?:подоходн\w*|един\w*)\s+)?налог\w*"
+    r"\b(?:(?:могу ли я|может ли ип|можно ли|вправе ли ип)\s+не|(?:я\s+)?не\s+хочу)\s+(?:платить|уплачивать)\s+(?:(?:подоходн\w*|един\w*)\s+)?налог\w*"
     r"|\b(?:обязан(?:а|ы)? ли (?:я|ип)|обязательно ли)\s+(?:платить|уплачивать)\s+налог\w*"
     r"|\b(?:льгот\w*|освобожд\w*)\s+(?:для ип|от (?:уплаты )?налог\w*)"
 )
@@ -43,6 +43,10 @@ class TaxContext(BaseModel):
     quarter: int | None = None
     annual: bool = False
     relief: str | None = None
+
+
+def is_tax_obligation_question(command: str) -> bool:
+    return bool(_OBLIGATION.search(command))
 
 
 def _sources(
@@ -205,7 +209,7 @@ def tax_guidance(
     income = bool(re.search(r"\bподоходн\w*\b", clean))
     single = bool(re.search(r"\bедин\w+\s+налог\w*\b", clean))
     new_question = bool(
-        _OBLIGATION.search(clean)
+        is_tax_obligation_question(clean)
         or (
             (_TAX_DETAIL.search(clean) or (single and clean.startswith("когда ")))
             and re.search(r"\b(?:налог\w*|вычет\w*)\b", clean)

@@ -81,6 +81,14 @@ final class B2FailureTests: XCTestCase {
         capture("SE-fault-409", in: app)
     }
 
+    func testSlowHistoryRefreshAllowsAnotherMessage() throws {
+        let app = try launch("slowSync")
+        _ = try send("First message", in: app)
+        XCTAssertTrue(app.staticTexts["Готово: First message"].waitForExistence(timeout: 5))
+        _ = try send("Second message", in: app)
+        XCTAssertTrue(app.staticTexts["Готово: Second message"].waitForExistence(timeout: 5))
+    }
+
     private func retry(_ scenario: String, text: String, error: String, errorTimeout: TimeInterval = 25) throws {
         let app = try launch(scenario)
         let input = try send(text, in: app)
